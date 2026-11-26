@@ -1,0 +1,459 @@
+// Offline sanity test: feeds a synthetic bass through the chain and checks levels and finite output.
+#include "../Source/PluginProcessor.h"
+
+static void setParam (ChainProcessor& p, const char* id, float v)
+{
+    if (auto* prm = p.apvts.getParameter (id))
+        prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+}
+
+struct Result { float peak = 0.0f, rms = 0.0f; bool finite = true; double msPerBlock = 0.0; };
+
+static Result run (ChainProcessor& p, double sr, int blocks, int bs)
+{
+    p.prepareToPlay (sr, bs);
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    Result r;
+    double sumSq = 0.0;
+    long count = 0;
+    double phase = 0.0, phase2 = 0.0;
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < bs; ++i)
+        {
+            const long t = (long) b * bs + i;
+            const double env = std::exp (-(double) (t % (int) sr) / (sr * 0.4));     // plucked every second
+            phase += 55.0 / sr;  phase -= std::floor (phase);
+            phase2 += 55.3 / sr; phase2 -= std::floor (phase2);
+            const float sub = (float) std::sin (2.0 * juce::MathConstants<double>::pi * phase);
+            const float saw = (float) (2.0 * phase2 - 1.0);
+            buf.setSample (0, i, (float) env * (0.5f * sub + 0.25f * saw));
+            buf.setSample (1, i, (float) env * (0.5f * sub - 0.25f * saw));
+        }
+        p.processBlock (buf, midi);
+        if (b < blocks / 4) continue;   // skip warm-up
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < bs; ++i)
+            {
+                const float s = buf.getSample (ch, i);
+                if (! std::isfinite (s)) r.finite = false;
+                r.peak = juce::jmax (r.peak, std::abs (s));
+                sumSq += (double) s * s;
+                ++count;
+            }
+    }
+    r.rms = (float) std::sqrt (sumSq / (double) juce::jmax (1L, count));
+    r.msPerBlock = (juce::Time::getMillisecondCounterHiRes() - t0) / blocks;
+    return r;
+}
+
+
+// Randomised stress: every parameter jumps around, odd block sizes, several sample rates, loud noise and silence.
+static int fuzz (unsigned seed)
+{
+    juce::Random rng ((juce::int64) seed);
+    int failures = 0;
+    const double rates[] = { 44100.0, 48000.0, 88200.0, 96000.0 };
+
+    for (double sr : rates)
+    {
+        ChainProcessor p;
+        p.prepareToPlay (sr, 1024);
+        juce::AudioBuffer<float> buf (2, 4096);
+        juce::MidiBuffer midi;
+        long samples = 0, nonFinite = 0, overCeiling = 0;
+        float worst = 0.0f;
+        const long total = (long) (sr * 60.0);      // one minute of audio per rate
+
+        while (samples < total)
+        {
+            if (rng.nextInt (12) == 0)
+                for (auto* prm : p.getParameters())
+                {
+                    const float r = rng.nextFloat();
+                    prm->setValueNotifyingHost (r < 0.1f ? 0.0f : r > 0.9f ? 1.0f : rng.nextFloat());
+                }
+
+            static const int sizes[] = { 1, 7, 32, 64, 100, 256, 480, 512, 1000, 1024, 2048, 4096 };
+            const int n = sizes[rng.nextInt (12)];
+            const int mode = rng.nextInt (4);
+            for (int i = 0; i < n; ++i)
+            {
+                float a = 0.0f, b = 0.0f;
+                if (mode == 0) { a = rng.nextFloat() * 2.0f - 1.0f; b = rng.nextFloat() * 2.0f - 1.0f; }          // full-scale noise
+                else if (mode == 1) { a = b = 0.9f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 45.0 * (double) (samples + i) / sr); }
+                else if (mode == 2) { a = b = (i % 200 < 100) ? 1.0f : -1.0f; }                                  // square, full scale
+                buf.setSize (2, n, false, false, true);
+                buf.setSample (0, i, a);
+                buf.setSample (1, i, b);
+            }
+            p.processBlock (buf, midi);
+
+            const float ceiling = std::pow (10.0f, p.apvts.getRawParameterValue ("limCeil")->load() / 20.0f);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < n; ++i)
+                {
+                    const float v = buf.getSample (ch, i);
+                    if (! std::isfinite (v)) ++nonFinite;
+                    worst = juce::jmax (worst, std::abs (v));
+                    if (std::abs (v) > 2.02f) ++overCeiling;   // 0 dB ceiling + 6 dB output fader is the most that is allowed
+                }
+            samples += n;
+            (void) ceiling;
+        }
+        const bool ok = nonFinite == 0 && overCeiling == 0;
+        std::printf ("fuzz sr %6.0f: nonFinite %ld, over +6 dBFS %ld, worst %.3f  %s\n", sr, nonFinite, overCeiling, worst, ok ? "OK" : "FAIL");
+        if (! ok) ++failures;
+    }
+    return failures;
+}
+
+// Bypass must hand back the input, delayed by the reported latency, once the 10 ms crossfade has finished.
+static int bypassTest()
+{
+    ChainProcessor p;
+    for (auto* id : { "mMs", "mOtt", "mPunch", "mNoise", "mReverb" }) setParam (p, id, 127);
+    setParam (p, "bypass", 1);
+    const double sr = 48000.0;
+    const int bs = 256, blocks = 40;
+    p.prepareToPlay (sr, bs);
+    const int lat = p.getLatencySamples();
+
+    std::vector<float> in, out;
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < bs; ++i)
+        {
+            const float v = 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * (double) (b * bs + i) / sr);
+            buf.setSample (0, i, v);
+            buf.setSample (1, i, -v);
+            in.push_back (v);
+        }
+        p.processBlock (buf, midi);
+        for (int i = 0; i < bs; ++i) out.push_back (buf.getSample (0, i));
+    }
+
+    float maxErr = 0.0f;
+    for (size_t i = (size_t) (bs * 20); i < out.size(); ++i)
+        maxErr = juce::jmax (maxErr, std::abs (out[i] - in[i - (size_t) lat]));
+    const bool ok = maxErr < 1.0e-4f;
+    std::printf ("bypass: latency %d samples, max error vs delayed input %.6f  %s\n", lat, maxErr, ok ? "OK" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+// A freshly created plugin must not colour the sound: output == input delayed by the latency.
+static int transparencyTest()
+{
+    ChainProcessor p;
+    const double sr = 48000.0;
+    const int bs = 256, blocks = 40;
+    p.prepareToPlay (sr, bs);
+    const int lat = p.getLatencySamples();
+
+    std::vector<float> inL, inR, outL, outR;
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < bs; ++i)
+        {
+            const double t = (double) (b * bs + i) / sr;
+            const float l = 0.6f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 55.0 * t);
+            const float r = 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 330.0 * t);
+            buf.setSample (0, i, l); buf.setSample (1, i, r);
+            inL.push_back (l); inR.push_back (r);
+        }
+        p.processBlock (buf, midi);
+        for (int i = 0; i < bs; ++i) { outL.push_back (buf.getSample (0, i)); outR.push_back (buf.getSample (1, i)); }
+    }
+    float err = 0.0f;
+    for (size_t i = (size_t) (bs * 10); i < outL.size(); ++i)
+        err = juce::jmax (err, std::abs (outL[i] - inL[i - (size_t) lat]), std::abs (outR[i] - inR[i - (size_t) lat]));
+    const bool ok = err < 1.0e-4f;
+    std::printf ("defaults transparent: max error vs delayed input %.6f  %s\n", err, ok ? "OK" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+// Mix 0% must return the dry input (delayed by the limiter latency); Output -6 dB must halve it.
+static int mixOutputTest()
+{
+    int failures = 0;
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        ChainProcessor p;
+        for (auto* id : { "mMs", "mOtt", "mPunch", "mNoise", "mReverb", "mMore", "mNotch" }) setParam (p, id, 127);
+        if (variant == 0) setParam (p, "mix", 0.0f);
+        else              { setParam (p, "mMs", 0); setParam (p, "mOtt", 0); setParam (p, "mPunch", 0); setParam (p, "mNoise", 0);
+                            setParam (p, "mReverb", 0); setParam (p, "mMore", 0); setParam (p, "mNotch", 0); setParam (p, "outGain", -6.0f); }
+        const double sr = 48000.0;
+        const int bs = 256, blocks = 40;
+        p.prepareToPlay (sr, bs);
+        const int lat = p.getLatencySamples();
+        std::vector<float> in, out;
+        juce::AudioBuffer<float> buf (2, bs);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < bs; ++i)
+            {
+                const float v = 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 110.0 * (double) (b * bs + i) / sr);
+                buf.setSample (0, i, v); buf.setSample (1, i, v);
+                in.push_back (v);
+            }
+            p.processBlock (buf, midi);
+            for (int i = 0; i < bs; ++i) out.push_back (buf.getSample (0, i));
+        }
+        const float scale = variant == 0 ? 1.0f : 0.5011872f;
+        float err = 0.0f;
+        for (size_t i = (size_t) (bs * 20); i < out.size(); ++i)
+            err = juce::jmax (err, std::abs (out[i] - scale * in[i - (size_t) lat]));
+        const bool ok = err < 2.0e-3f;
+        std::printf ("%s: max error %.6f  %s\n", variant == 0 ? "mix 0% == dry" : "output -6 dB == x0.5", err, ok ? "OK" : "FAIL");
+        if (! ok) ++failures;
+    }
+    return failures;
+}
+
+// Renders the editor to a PNG after feeding it some audio, so the UI can be inspected without a screen.
+static int snapshot (const juce::File& file, int width = 0)
+{
+    ChainProcessor p;
+    const double sr = 48000.0;
+    const int bs = 512;
+    p.prepareToPlay (sr, bs);
+    for (auto* id : { "mMs", "mOtt", "mPunch" }) setParam (p, id, 127);
+    setParam (p, "mNoise", 60); setParam (p, "mReverb", 40); setParam (p, "gainIn", -3.0f);
+
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setVisible (true);
+    if (width > 0)
+        ed->setSize (width, juce::roundToInt ((float) width * 660.0f / 860.0f));
+
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    double phase = 0.0;
+    long t = 0;
+    for (int slice = 0; slice < 90; ++slice)
+    {
+        for (int b = 0; b < 8; ++b)
+        {
+            for (int i = 0; i < bs; ++i, ++t)
+            {
+                const double sec = (double) t / sr;
+                const double env = std::exp (-std::fmod (sec, 0.75) * 3.0) * (0.35 + 0.55 * (0.5 + 0.5 * std::sin (sec * 1.7)));
+                phase += (48.0 + 12.0 * std::floor (std::fmod (sec / 0.75, 3.0))) / sr; phase -= std::floor (phase);
+                const float v = (float) (env * (0.7 * std::sin (2.0 * juce::MathConstants<double>::pi * phase) + 0.25 * (2.0 * phase - 1.0)));
+                buf.setSample (0, i, v); buf.setSample (1, i, 0.9f * v);
+            }
+            p.processBlock (buf, midi);
+        }
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+    }
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+    file.deleteFile();
+    juce::FileOutputStream out (file);
+    juce::PNGImageFormat fmt;
+    const bool ok = out.openedOk() && fmt.writeImageToStream (img, out);
+    std::printf ("snapshot %s: %s (%d x %d)\n", file.getFullPathName().toRawUTF8(), ok ? "written" : "FAILED", img.getWidth(), img.getHeight());
+    ed.reset();
+    return ok ? 0 : 1;
+}
+
+// Output is after the limiter: +6 dB must lift the peaks to about twice the ceiling.
+static int outputBoostTest()
+{
+    ChainProcessor p;
+    setParam (p, "limCeil", -3.0f);
+    setParam (p, "outGain", 6.0f);
+    const double sr = 48000.0;
+    const int bs = 256;
+    p.prepareToPlay (sr, bs);
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    float peak = 0.0f;
+    for (int b = 0; b < 60; ++b)
+    {
+        for (int i = 0; i < bs; ++i)
+        {
+            const float v = 0.95f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 110.0 * (double) (b * bs + i) / sr);
+            buf.setSample (0, i, v); buf.setSample (1, i, v);
+        }
+        p.processBlock (buf, midi);
+        if (b > 30) peak = juce::jmax (peak, buf.getMagnitude (0, bs));
+    }
+    const float expected = 0.7079f * 1.9953f;   // -3 dB ceiling, +6 dB output
+    const bool ok = std::abs (peak - expected) < 0.03f;
+    std::printf ("output +6 dB after the limiter: peak %.3f (expected about %.3f)  %s\n", peak, expected, ok ? "OK" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+
+// Click test: a steady bass tone, one parameter jumps (like a mouse click on a knob). Compares the largest
+// second difference (a click shows up as a spike) right after the jump with the same measure just before it.
+static int clickTest (bool verbose)
+{
+    struct Job { const char* name; const char* id; float from, to; std::vector<std::pair<const char*, float>> pre; };
+    const std::vector<Job> jobs {
+        { "Heft 0 -> 100",   "mPunch", 0, 100, {} },
+        { "Heft 0 -> 30",    "mPunch", 0, 30,  {} },
+        { "Heft 0 -> 3",     "mPunch", 0, 3,   {} },
+        { "Heft 100 -> 0",   "mPunch", 100, 0, {} },
+        { "OTT 0 -> 100",    "mOtt",   0, 100, {} },
+        { "Focus 0 -> 100",  "mMs",    0, 100, {} },
+        { "Scoop 0 -> 100",  "mNotch", 0, 100, {} },
+        { "Room 0 -> 100",   "mReverb",0, 100, {} },
+        { "X1 -> X4 (macros on)", "boost", 0, 2, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 }, { "mReverb", 60 } } },
+        { "Mix 1 -> 0.5 (macros on)", "mix", 1.0f, 0.5f, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 } } },
+        { "Mix 0.5 -> 0.45 (macros on)", "mix", 0.5f, 0.45f, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 } } },
+    };
+    int failures = 0;
+    for (auto& j : jobs)
+    {
+        ChainProcessor p;
+        for (auto& kv : j.pre) setParam (p, kv.first, kv.second);
+        setParam (p, j.id, j.from);
+        const double sr = 48000.0;
+        const int bs = 128;
+        p.prepareToPlay (sr, bs);
+        juce::AudioBuffer<float> buf (2, bs);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        const int jumpBlock = 400;
+        for (int b = 0; b < 700; ++b)
+        {
+            if (b == jumpBlock) setParam (p, j.id, j.to);
+            for (int i = 0; i < bs; ++i)
+            {
+                const float v = 0.35f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 82.0 * (double) (b * bs + i) / sr)
+                              + 0.1f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1230.0 * (double) (b * bs + i) / sr);
+                buf.setSample (0, i, v); buf.setSample (1, i, v);
+            }
+            p.processBlock (buf, midi);
+            for (int i = 0; i < bs; ++i) out.push_back (buf.getSample (0, i));
+        }
+        auto maxD2 = [&] (size_t a, size_t b2)
+        {
+            float m = 0.0f;
+            for (size_t i = a + 2; i < b2; ++i) m = juce::jmax (m, std::abs (out[i] - 2.0f * out[i - 1] + out[i - 2]));
+            return m;
+        };
+        const size_t jb = (size_t) jumpBlock * (size_t) bs;
+        const float before = maxD2 (jb - 4000, jb), after = maxD2 (jb, jb + 4000);
+        if (verbose && juce::String (j.name).startsWith ("X1"))
+            for (size_t a = jb; a < jb + 4000; a += 250)
+            { float pk = 0.0f; for (size_t i = a; i < a + 250; ++i) pk = juce::jmax (pk, std::abs (out[i])); std::printf ("  t+%4zu: peak %.3f  d2 %.3f\n", a - jb, pk, maxD2 (a, a + 250)); }
+        const float settled = maxD2 (jb + 8000, jb + 32000);     // the new state on its own (it can be rougher than the old one)
+        const bool smoothSwell = juce::String (j.id) == "boost";     // the effects really get stronger: a swell, not a click
+        const bool ok = smoothSwell ? after < 1.0f : after < juce::jmax (before * 2.5f, settled * 2.0f) + 0.03f;
+        if (verbose || ! ok) std::printf ("click %-30s before %.4f  after %.4f  settled %.4f  %s\n", j.name, before, after, settled, ok ? "OK" : "CLICK");
+        if (! ok) ++failures;
+    }
+    return failures;
+}
+
+// With OTT neutralised (amount 0, all gains 0) the module is a pure allpass. A 50% mix with the dry input must not
+// carve a hole at the crossover frequencies: the level of a sine there has to stay close to the dry level.
+static int mixCombTest()
+{
+    int failures = 0;
+    for (double f : { 88.3, 150.0, 2500.0 })
+    {
+        ChainProcessor p;
+        setParam (p, "mOtt", 127); setParam (p, "ott_amount", 0.0f); setParam (p, "ott_out", 0.0f);
+        for (auto* b : { "lo", "mid", "hi" })
+            for (auto* k : { "in", "out" }) setParam (p, (juce::String ("ott_") + b + "_" + k).toRawUTF8(), 0.0f);
+        setParam (p, "mix", 0.5f);
+        const double sr = 48000.0;
+        const int bs = 256;
+        p.prepareToPlay (sr, bs);
+        juce::AudioBuffer<float> buf (2, bs);
+        juce::MidiBuffer midi;
+        double sq = 0.0; long cnt = 0;
+        for (int b = 0; b < 200; ++b)
+        {
+            for (int i = 0; i < bs; ++i)
+            {
+                const float v = 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f * (double) (b * bs + i) / sr);
+                buf.setSample (0, i, v); buf.setSample (1, i, v);
+            }
+            p.processBlock (buf, midi);
+            if (b > 100) for (int i = 0; i < bs; ++i) { sq += buf.getSample (0, i) * buf.getSample (0, i); ++cnt; }
+        }
+        const double rms = std::sqrt (sq / (double) cnt), want = 0.3 / std::sqrt (2.0);
+        const double dB = 20.0 * std::log10 (rms / want);
+        const bool ok = dB > -1.0;
+        std::printf ("mix 50%% at %.0f Hz: %.2f dB vs dry  %s\n", f, dB, ok ? "OK" : "HOLE");
+        if (! ok) ++failures;
+    }
+    return failures;
+}
+
+static void heftSweep (const char* macroId = "mPunch")
+{
+    float base = 0.0f;
+    for (int m = 0; m <= 127; m += 16)
+    {
+        ChainProcessor p;
+        setParam (p, "limCeil", 6.0f);
+        setParam (p, macroId, (float) m);
+        const auto r = run (p, 48000.0, 400, 512);
+        if (m == 0) base = r.rms;
+        std::printf ("%s %3d: rms %.1f dB vs off, peak %.3f\n", macroId, m, 20.0 * std::log10 (r.rms / base), r.peak);
+    }
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    if (argc > 2 && juce::String (argv[1]) == "--snapshot")
+        return snapshot (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0);
+    if (argc > 1 && juce::String (argv[1]) == "--click")
+        return clickTest (true);
+    if (argc > 1 && juce::String (argv[1]) == "--heft") { heftSweep(); heftSweep ("mOtt"); return 0; }
+    if (argc > 1 && juce::String (argv[1]) == "--comb")
+        return mixCombTest();
+    const double sr = 48000.0;
+    const int bs = 512, blocks = 400;
+    int failures = 0;
+
+    struct Case { const char* name; std::vector<std::pair<const char*, float>> params; };
+    const std::vector<Case> cases {
+        { "defaults (all macros at 0)", {} },
+        { "M/S EQ + OTT + Punch", { { "mMs", 127 }, { "mOtt", 127 }, { "mPunch", 127 } } },
+        { "all macros max",     { { "mNoise", 127 }, { "mNotch", 127 }, { "mMore", 127 }, { "mReverb", 127 } } },
+        { "gain in +12 dB",     { { "gainIn", 12 } } },
+        { "bass mono off, width 200%", { { "bassMono", 0 }, { "width", 2 } } },
+        { "mono sum",           { { "monoSum", 1 } } },
+    };
+
+    for (auto& c : cases)
+    {
+        ChainProcessor p;
+        setParam (p, "limCeil", -3.0f);   // the default ceiling is 0 dB; the tests check the -3 dB case
+        for (auto& kv : c.params) setParam (p, kv.first, kv.second);
+        const auto r = run (p, sr, blocks, bs);
+        const bool ok = r.finite && r.peak <= 0.7080f;
+        std::printf ("%-34s peak %.3f (%.1f dBFS)  rms %.3f  %.3f ms/block  %s\n", c.name, r.peak,
+                     20.0 * std::log10 (juce::jmax (1.0e-6f, r.peak)), r.rms, r.msPerBlock, ok ? "OK" : "FAIL");
+        if (! ok) ++failures;
+    }
+
+    failures += transparencyTest();
+    failures += mixOutputTest();
+    failures += outputBoostTest();
+    failures += bypassTest();
+    failures += clickTest (false);
+    failures += mixCombTest();
+    failures += fuzz (1234);
+    failures += fuzz (98765);
+
+    std::printf (failures == 0 ? "ALL OK\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+}
