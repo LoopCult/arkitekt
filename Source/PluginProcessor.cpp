@@ -47,18 +47,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout ChainProcessor::createLayout
     };
 
     B ("bypass", "Bypass", false);
+    v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "view", 1 }, "Display", StringArray { "Spectrum", "Scope" }, 0));
     v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "boost", 1 }, "Intensity", StringArray { "X1", "X2", "X4" }, 0));
 
     // macros (0-127 like Ableton macros, except Gain In which is a plain dB value); everything starts at zero
     
-    F ("gainIn",  "Input",       -24.0f, 12.0f, 0.0f, fmtDb);
+    F ("mHarm",   "Harmonics",    0.0f, 127.0f, 0.0f, fmtMacro, 1.0f, 1.0f);
+    F ("mDrive",  "Drive",        0.0f, 127.0f, 0.0f, fmtMacro, 1.0f, 1.0f);
     F ("mMs",     "Focus",   0.0f, 127.0f, 0.0f, fmtMacro, 1.0f, 1.0f);
     F ("mNoise",  "Grit",         0.0f, 127.0f, 0.0f,   fmtMacro, 1.0f, 1.0f);
     F ("mNotch",  "Scoop",         0.0f, 127.0f, 0.0f,   fmtMacro, 1.0f, 1.0f);
     F ("mOtt",    "OTT",           0.0f, 127.0f, 0.0f, fmtMacro, 1.0f, 1.0f);
     F ("mPunch",  "Heft",         0.0f, 127.0f, 0.0f, fmtMacro, 1.0f, 1.0f);
     F ("mMore",   "Fizz",    0.0f, 127.0f, 0.0f,   fmtMacro, 1.0f, 1.0f);
-    F ("mReverb", "Room",        0.0f, 127.0f, 0.0f,   fmtMacro, 1.0f, 1.0f);
+
+    // harmonics
+    v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmChar", 1 }, "Harmonics Character", StringArray { "Even", "Both", "Odd" }, 1));
+    B ("harmAuto", "Harmonics Auto Gain", true);
+    B ("harmDelta", "Harmonics Delta", false);
+    F ("harmLow", "Harmonics Low Edge", 80.0f, 400.0f, 150.0f, fmtHz, 0.5f);
+    F ("harmHigh", "Harmonics High Edge", 1500.0f, 12000.0f, 6000.0f, fmtHz, 0.5f);
 
     // utility
     B ("bassMono", "Bass Mono", false);
@@ -72,7 +80,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ChainProcessor::createLayout
     F ("midQ", "Focus Mid Q", 0.3f, 3.0f, 0.71f, fmtQ);
     F ("sideHp", "Focus Side Low Cut", 20.0f, 400.0f, 100.0f, fmtHz, 0.5f);
     F ("sideFreq", "Focus Side Freq", 500.0f, 8000.0f, 1800.0f, fmtHz, 0.5f);
-    F ("sideGain", "Focus Side Gain", -12.0f, 12.0f, -5.5f, fmtDb2);
+    F ("sideGain", "Focus Side Gain", -12.0f, 12.0f, -4.0f, fmtDb2);
 
     // notch
     F ("notchFreq", "Scoop Freq", 50.0f, 1000.0f, 212.0f, fmtHz, 0.5f);
@@ -118,13 +126,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout ChainProcessor::createLayout
     bands ("ott", "OTT", 88.3, 2500.0, true, 0.4f, ottDefaults);
     bands ("pun", "Heft", 120.0, 2500.0, false, 0.47f, punchDefaults);   // the screenshot has the high split off
 
-    // reverb send
-    F ("revSize", "Room Size", 0.0f, 1.0f, 0.55f, fmtPct);
-    F ("revDamp", "Room Damping", 0.0f, 1.0f, 0.5f, fmtPct);
-    F ("revPre", "Room Predelay", 0.0f, 100.0f, 2.5f, fmtMs);
-    F ("revHp", "Room Low Cut", 20.0f, 2000.0f, 454.0f, fmtHz, 0.4f);
-    F ("revWet", "Room Level", -30.0f, 0.0f, -10.0f, fmtDb);
-
     // output section (not part of the macro chain)
     F ("mix", "Mix", 0.0f, 1.0f, 1.0f, fmtPct);
     {
@@ -147,6 +148,8 @@ ChainProcessor::ChainProcessor()
 {
     for (auto& v : scopeIn) v.store (0.0f);
     for (auto& v : scopeOut) v.store (0.0f);
+    for (auto& v : specIn) v.store (0.0f);
+    for (auto& v : specOut) v.store (0.0f);
     meterPeak[0].store (0.0f);
     meterPeak[1].store (0.0f);
 }
@@ -166,13 +169,6 @@ void ChainProcessor::prepareToPlay (double sampleRate, int blockSize)
     ott.prepare (sr);
     punch.prepare (sr);
 
-    reverb.setSampleRate (sr);
-    reverb.reset();
-    const int preLen = (int) (sr * 0.11) + 4;
-    for (auto& d : preDelay) d.assign ((size_t) preLen, 0.0f);
-    preWrite = 0;
-
-    revBuf.setSize (2, blockSize);
     noiseBuf.setSize (2, blockSize);
 
     limiter.prepare (sr, 3.0);
@@ -182,7 +178,8 @@ void ChainProcessor::prepareToPlay (double sampleRate, int blockSize)
     dryPos = 0;
     bypassMix = val ("bypass") > 0.5f ? 1.0f : 0.0f;
     resetDsp();
-    lastGainIn = juce::Decibels::decibelsToGain (val ("gainIn"));
+    harmGain = 0.0f; harmAuto = 1.0f; harmEIn = harmEOut = 0.0;
+    harmBuf.setSize (2, blockSize);
     lastOutGain = juce::Decibels::decibelsToGain (val ("outGain"), -59.9f);
     lastMix = val ("mix");
     boostK = (float) (1 << juce::jlimit (0, 2, (int) val ("boost")));
@@ -195,16 +192,14 @@ void ChainProcessor::prepareToPlay (double sampleRate, int blockSize)
 void ChainProcessor::resetDsp()
 {
     monoLp.reset(); monoHp.reset();
-    midShelf.reset(); sideHp.reset(); sideShelf.reset(); notch.reset(); revHp.reset();
+    midShelf.reset(); sideHp.reset(); sideShelf.reset(); notch.reset();
+    harmIn1.reset(); harmIn2.reset(); harmHp1.reset(); harmHp2.reset(); harmAir.reset();
     for (auto& f : noiseHpA) f.reset();
     for (auto& f : noiseHpB) f.reset();
     erosionA.prepare (sr);
     erosionB.prepare (sr);
     ott.reset();
     punch.reset();
-    reverb.reset();
-    for (auto& d : preDelay) std::fill (d.begin(), d.end(), 0.0f);
-    preWrite = 0;
     limiter.prepare (sr, 3.0);
 }
 
@@ -243,7 +238,7 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 
     const float mMs = val ("mMs") / 127.0f, mNoise = val ("mNoise") / 127.0f, mNotch = val ("mNotch") / 127.0f;
     const float mOtt = val ("mOtt") / 127.0f, mPunch = val ("mPunch") / 127.0f;
-    const float mMore = val ("mMore") / 127.0f, mReverb = val ("mReverb") / 127.0f;
+    const float mMore = val ("mMore") / 127.0f;
 
     // intensity switch: x1 / x2 / x4 on the strength of every effect, glided so a switch does not click
     {
@@ -251,11 +246,6 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         boostK += (target - boostK) * (1.0f - std::exp (-(float) n / (0.03f * (float) sr)));
     }
     const float k = boostK;
-
-    // --- gain in
-    const float gainIn = juce::Decibels::decibelsToGain (val ("gainIn"));
-    buffer.applyGainRamp (0, n, lastGainIn, gainIn);
-    lastGainIn = gainIn;
 
     // --- utility: bass mono, width, mono
     {
@@ -284,6 +274,67 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
                 if (monoSum) oL = oR = 0.5f * (oL + oR);
                 L[i] = oL; R[i] = oR;
             }
+    }
+
+    // --- harmonics: the bass band drives a waveshaper (even: squared tanh, odd: tanh); whatever lands between the low and high
+    // edge is added back to the signal. Drive sets how hard the bass hits the shaper, the macro how much is added.
+    harmBuf.setSize (2, n, false, false, true);
+    harmBuf.clear();
+    const bool delta = val ("harmDelta") > 0.5f;
+    {
+        const float mHarm = val ("mHarm") / 127.0f, mDrive = val ("mDrive") / 127.0f;
+        const float gTarget = mHarm > 0.0f ? juce::Decibels::decibelsToGain (-42.0f * (1.0f - mHarm) - 6.0f) * k : 0.0f;
+        if (gTarget > 0.0f || harmGain > 1.0e-5f)
+        {
+            const double low = val ("harmLow");
+            harmIn1.lowpass (sr, juce::jmin (low * 2.0, sr * 0.3), chain::butterworthQ);
+            harmIn2.lowpass (sr, juce::jmin (low * 2.0, sr * 0.3), chain::butterworthQ);
+            harmHp1.highpass (sr, low, chain::butterworthQ);
+            harmHp2.highpass (sr, low, chain::butterworthQ);
+            harmAir.lowpass (sr, juce::jmin ((double) val ("harmHigh"), sr * 0.45), chain::butterworthQ);
+
+            const float g = juce::Decibels::decibelsToGain (24.0f * mDrive);
+            const int ch = juce::jlimit (0, 2, (int) val ("harmChar"));          // 0 even, 1 both, 2 odd
+            // the odd shaper is far quieter than the squared one at the same drive, so it is lifted to match
+            const float wEven = ch == 0 ? 1.0f : ch == 1 ? 0.7f : 0.0f, wOdd = (ch == 2 ? 1.0f : ch == 1 ? 0.7f : 0.0f) * 4.0f;
+            const float norm = 1.0f / std::sqrt (g);
+            const float gStep = (gTarget - harmGain) / (float) n;
+            float* hl = harmBuf.getWritePointer (0);
+            float* hr = harmBuf.getWritePointer (1);
+            double eIn = 0.0, eOut = 0.0;
+            const float autoTarget = val ("harmAuto") > 0.5f ? 1.0f : 0.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                harmGain += gStep;
+                for (int c = 0; c < 2; ++c)
+                {
+                    float* s = c == 0 ? L : R;
+                    const float x = harmIn2.process (c, harmIn1.process (c, s[i]));
+                    const float t = std::tanh (g * x);
+                    const float y = (wOdd * t + wEven * t * t) * norm;
+                    const float h = harmAir.process (c, harmHp2.process (c, harmHp1.process (c, y))) * harmGain;
+                    (c == 0 ? hl : hr)[i] = h;
+                    eIn += (double) s[i] * s[i];
+                    s[i] += h;
+                    eOut += (double) s[i] * s[i];
+                }
+            }
+            harmGain = gTarget;
+            // auto gain: only ever turns down, to hold the loudness the harmonics would add
+            const double a = 1.0 - std::exp (-(double) n / (0.4 * sr));
+            harmEIn += a * (eIn / n - harmEIn);
+            harmEOut += a * (eOut / n - harmEOut);
+            const float want = harmEOut > 1.0e-10 && harmEIn > 1.0e-10 ? juce::jlimit (0.25f, 1.0f, (float) std::sqrt (harmEIn / harmEOut)) : 1.0f;
+            const float aTarget = autoTarget > 0.5f ? want : 1.0f;
+            const float aStep = (aTarget - harmAuto) / (float) n;
+            for (int i = 0; i < n; ++i) { harmAuto += aStep; L[i] *= harmAuto; R[i] *= harmAuto; }
+            harmAuto = aTarget;
+        }
+        else
+        {
+            harmIn1.reset(); harmIn2.reset(); harmHp1.reset(); harmHp2.reset(); harmAir.reset();
+            harmEIn = harmEOut = 0.0;
+        }
     }
 
     // At 0% mix the output is the untouched input; the phase alignment of the dry mix fades in over the first few percent.
@@ -323,7 +374,7 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
            {
                midShelf.highShelf (sr, val ("midFreq"), val ("midQ"), val ("midGain") * mMs * k);
                sideHp.highpass (sr, val ("sideHp"), chain::butterworthQ);
-               sideShelf.highShelf (sr, val ("sideFreq"), chain::butterworthQ, val ("sideGain") * mMs * k);
+               sideShelf.highShelf (sr, val ("sideFreq"), chain::butterworthQ, val ("sideGain") * mMs * mMs * k);   // the narrowing comes in late: the first half of the knob is mostly brightness
                for (int i = 0; i < n; ++i)
                {
                    float m = 0.5f * (l[i] + r[i]), s = 0.5f * (l[i] - r[i]);
@@ -419,51 +470,16 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 
     noiseLayer (erosionB, noiseHpB, "nB", mMore, -7.0f);
 
-    // --- reverb send: reverb -> predelay -> low cut -> level, added to the dry signal
-    if (mReverb > 0.0f)
-    {
-        revBuf.setSize (2, n, false, false, true);
-        revBuf.copyFrom (0, 0, L, n);
-        revBuf.copyFrom (1, 0, R, n);
-
-        juce::Reverb::Parameters rp;
-        rp.roomSize = val ("revSize");
-        rp.damping = val ("revDamp");
-        rp.wetLevel = 1.0f;
-        rp.dryLevel = 0.0f;
-        rp.width = 1.0f;
-        reverb.setParameters (rp);
-        reverb.processStereo (revBuf.getWritePointer (0), revBuf.getWritePointer (1), n);
-
-        revHp.highpass (sr, val ("revHp"), chain::butterworthQ);
-        const int size = (int) preDelay[0].size();
-        const int delay = juce::jlimit (0, size - 1, (int) (val ("revPre") * 0.001f * (float) sr));
-        const float gain = juce::Decibels::decibelsToGain (val ("revWet") - 40.0f * (1.0f - mReverb)) * k;
-        float* wl = revBuf.getWritePointer (0);
-        float* wr = revBuf.getWritePointer (1);
-        for (int i = 0; i < n; ++i)
-        {
-            preDelay[0][(size_t) preWrite] = wl[i];
-            preDelay[1][(size_t) preWrite] = wr[i];
-            const int rp2 = (preWrite - delay + size) % size;
-            L[i] += revHp.process (0, preDelay[0][(size_t) rp2]) * gain;
-            R[i] += revHp.process (1, preDelay[1][(size_t) rp2]) * gain;
-            preWrite = (preWrite + 1) % size;
-        }
-        reverbWasOn = true;
-    }
-    else if (reverbWasOn)
-    {
-        reverb.reset();
-        for (auto& d : preDelay) std::fill (d.begin(), d.end(), 0.0f);
-        reverbWasOn = false;
-    }
-
     // --- limiter
     // mix: parallel blend with the raw input, before the limiter so the blend is limited too
     {
         const float mix = val ("mix");
-        if (mix < 0.9999f || lastMix < 0.9999f)
+        if (delta)                                  // Delta: only what the harmonics add, nothing else
+        {
+            std::copy (harmBuf.getReadPointer (0), harmBuf.getReadPointer (0) + n, L);
+            std::copy (harmBuf.getReadPointer (1), harmBuf.getReadPointer (1) + n, R);
+        }
+        else if (mix < 0.9999f || lastMix < 0.9999f)
         {
             const float* mdL = mixDry.getReadPointer (0);
             const float* mdR = mixDry.getReadPointer (1);
@@ -532,10 +548,14 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     const int columnSamples = juce::jmax (1, (int) (sr * scopeColumnSeconds));
     float peakL = 0.0f, peakR = 0.0f;
     int writeIndex = scopeWrite.load (std::memory_order_relaxed);
+    int sw = specWrite.load (std::memory_order_relaxed);
     for (int i = 0; i < n; ++i)
     {
         scopeAccIn = juce::jmax (scopeAccIn, std::abs (dryL[i]), std::abs (dryR[i]));
         scopeAccOut = juce::jmax (scopeAccOut, std::abs (L[i]), std::abs (R[i]));
+        specIn[(size_t) (sw % specRing)].store (0.5f * (dryL[i] + dryR[i]), std::memory_order_relaxed);
+        specOut[(size_t) (sw % specRing)].store (0.5f * (L[i] + R[i]), std::memory_order_relaxed);
+        sw = (sw + 1) % specRing;
         peakL = juce::jmax (peakL, std::abs (L[i]));
         peakR = juce::jmax (peakR, std::abs (R[i]));
         if (++scopeCount >= columnSamples)
@@ -548,6 +568,7 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         }
     }
     scopeWrite.store (writeIndex, std::memory_order_release);
+    specWrite.store (sw, std::memory_order_release);
     for (int ch = 0; ch < 2; ++ch)
     {
         const float pk = ch == 0 ? peakL : peakR;

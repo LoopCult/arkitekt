@@ -62,8 +62,8 @@ float meterFrac (float dB)
 void drawMacroIcon (juce::Graphics& g, int index, juce::Point<float> c, float u, juce::Colour colour)
 {
     // optical centring per icon, in icon units (+x right, +y down)
-    static const juce::Point<float> nudge[8] = { { 0.14f, -0.10f }, { 0.0f, -0.10f }, { 0.0f, 0.0f }, { 0.0f, -0.18f },
-                                                 { 0.0f, 0.0f }, { 0.0f, -0.14f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+    static const juce::Point<float> nudge[8] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, -0.10f }, { 0.0f, 0.0f },
+                                                 { 0.0f, -0.18f }, { 0.0f, 0.0f }, { 0.0f, -0.14f }, { 0.0f, 0.0f } };
     if (index >= 0 && index < 8)
         c += nudge[index] * u;
 
@@ -74,48 +74,60 @@ void drawMacroIcon (juce::Graphics& g, int index, juce::Point<float> c, float u,
 
     switch (index)
     {
-        case 0:   // Input: a double chevron pointing into the chain
-            p.startNewSubPath (P (-0.62f, -0.55f)); p.lineTo (P (-0.1f, 0.0f)); p.lineTo (P (-0.62f, 0.55f));
-            p.startNewSubPath (P (0.02f, -0.55f));  p.lineTo (P (0.54f, 0.0f)); p.lineTo (P (0.02f, 0.55f));
+        case 0:   // Harmonics: a slow wave with faster ones stacked above it
+        {
+            auto wave = [&] (float y0, float amp, float cycles)
+            {
+                p.startNewSubPath (P (-0.9f, y0));
+                for (int i = 1; i <= 40; ++i)
+                    p.lineTo (P (-0.9f + 1.8f * (float) i / 40.0f, y0 + amp * std::sin (6.2832f * cycles * (float) i / 40.0f)));
+            };
+            wave (0.42f, 0.36f, 1.0f); wave (-0.42f, 0.2f, 3.0f);
             break;
-        case 1:   // Focus: crosshair
+        }
+        case 1:   // Drive: a soft-clipped wave
+        {
+            p.startNewSubPath (P (-0.9f, 0.0f));
+            for (int i = 1; i <= 40; ++i)
+            {
+                const float t = (float) i / 40.0f;
+                p.lineTo (P (-0.9f + 1.8f * t, 0.8f * std::tanh (2.6f * std::sin (6.2832f * 1.0f * t))));
+            }
+            break;
+        }
+        case 2:   // Focus: crosshair
             circle (0.0f, 0.0f, 0.42f);
             line (-0.9f, 0.0f, -0.42f, 0.0f); line (0.42f, 0.0f, 0.9f, 0.0f);
             line (0.0f, -0.9f, 0.0f, -0.42f); line (0.0f, 0.42f, 0.0f, 0.9f);
             break;
-        case 2:   // Grit: jagged, noisy waveform
+        case 3:   // Grit: jagged, noisy waveform
         {
             const float ys[] = { 0.0f, -0.45f, 0.35f, -0.8f, 0.6f, -0.25f, 0.85f, -0.55f, 0.3f, -0.7f, 0.4f, -0.2f, 0.0f };
             p.startNewSubPath (P (-0.9f, ys[0]));
             for (int i = 1; i < 13; ++i) p.lineTo (P (-0.9f + 0.15f * (float) i, ys[i]));
             break;
         }
-        case 3:   // Scoop: an EQ curve with a dip
+        case 4:   // Scoop: an EQ curve with a dip
             p.startNewSubPath (P (-0.9f, -0.25f));
             p.cubicTo (P (-0.3f, -0.25f), P (-0.35f, 0.7f), P (0.0f, 0.7f));
             p.cubicTo (P (0.35f, 0.7f), P (0.3f, -0.25f), P (0.9f, -0.25f));
             break;
-        case 4:   // OTT: squeezed waveform between two chevrons
+        case 5:   // OTT: squeezed waveform between two chevrons
             p.startNewSubPath (P (-0.4f, -0.78f)); p.lineTo (P (0.0f, -0.4f)); p.lineTo (P (0.4f, -0.78f));
             p.startNewSubPath (P (-0.4f, 0.78f));  p.lineTo (P (0.0f, 0.4f));  p.lineTo (P (0.4f, 0.78f));
             p.startNewSubPath (P (-0.9f, 0.0f));
             for (int i = 1; i <= 24; ++i)
                 p.lineTo (P (-0.9f + 1.8f * (float) i / 24.0f, 0.16f * std::sin ((float) i * 0.9f)));
             break;
-        case 5:   // Heft: a weight with a handle
+        case 6:   // Heft: a weight with a handle
             p.startNewSubPath (P (-0.34f, -0.22f));
             p.cubicTo (P (-0.34f, -0.9f), P (0.34f, -0.9f), P (0.34f, -0.22f));
             p.startNewSubPath (P (-0.78f, 0.78f)); p.lineTo (P (-0.56f, -0.22f)); p.lineTo (P (0.56f, -0.22f));
             p.lineTo (P (0.78f, 0.78f)); p.closeSubPath();
             break;
-        case 6:   // Fizz: rising bubbles
+        case 7:   // Fizz: rising bubbles
             circle (-0.38f, 0.38f, 0.28f); circle (0.28f, 0.08f, 0.2f);
             circle (-0.12f, -0.5f, 0.14f); circle (0.52f, -0.5f, 0.1f);
-            break;
-        case 7:   // Room: the corner of a room, drawn as a cube
-            p.startNewSubPath (P (0.0f, -0.88f)); p.lineTo (P (0.76f, -0.44f)); p.lineTo (P (0.76f, 0.44f));
-            p.lineTo (P (0.0f, 0.88f)); p.lineTo (P (-0.76f, 0.44f)); p.lineTo (P (-0.76f, -0.44f)); p.closeSubPath();
-            line (0.0f, 0.0f, -0.76f, -0.44f); line (0.0f, 0.0f, 0.76f, -0.44f); line (0.0f, 0.0f, 0.0f, 0.88f);
             break;
         default: return;
     }
@@ -245,7 +257,7 @@ public:
         }
         g.setColour (on ? juce::Colours::black : cText);
         g.setFont (font (13.0f, true));
-        g.drawText ("Bypass", r.toNearestInt(), juce::Justification::centred);
+        g.drawText (b.getButtonText(), r.toNearestInt(), juce::Justification::centred);
     }
 };
 
@@ -360,6 +372,152 @@ private:
     ChainProcessor& proc;
     std::vector<float> inHist, outHist;
     int lastRead = 0;
+};
+
+// Spectrum of the input (pale) and the output (bright) on a log frequency axis.
+class SpectrumView : public juce::Component, private juce::Timer
+{
+public:
+    explicit SpectrumView (ChainProcessor& p) : proc (p), fft (order), window ((size_t) fftSize, juce::dsp::WindowingFunction<float>::hann)
+    {
+        for (auto* d : { &dbIn, &dbOut }) d->assign ((size_t) fftSize / 2, floorDb);
+        startTimerHz (30);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto b = getLocalBounds().toFloat();
+        g.setColour (cBg);
+        g.fillRoundedRectangle (b, 4.0f);
+
+        const float left = 38.0f, right = b.getWidth() - 8.0f, top = 28.0f, bottom = b.getHeight() - 22.0f;
+        const double sr = juce::jmax (8000.0, proc.getSampleRate());
+        auto xOf = [&] (double f) { return left + (right - left) * (float) (std::log (f / fLo) / std::log (fHi / fLo)); };
+        auto yOf = [&] (float db) { return bottom - (bottom - top) * juce::jlimit (0.0f, 1.0f, (db - floorDb) / (ceilDb - floorDb)); };
+
+        g.setFont (font (11.0f));
+        for (double f : { 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0 })
+        {
+            const float x = xOf (f);
+            g.setColour (juce::Colour (0xff1f1f20));
+            g.fillRect (x - 0.5f, top, 1.0f, bottom - top);
+            g.setColour (cDim);
+            const juce::String t = f >= 1000.0 ? juce::String ((int) (f / 1000.0)) + "k" : juce::String ((int) f);
+            g.drawText (t, juce::Rectangle<float> (x - 20.0f, bottom + 4.0f, 40.0f, 14.0f).toNearestInt(), juce::Justification::centred);
+        }
+        for (float db = ceilDb; db >= floorDb + 1.0f; db -= 20.0f)
+        {
+            const float y = yOf (db);
+            g.setColour (juce::Colour (0xff1f1f20));
+            g.drawHorizontalLine ((int) y, left, right);
+            g.setColour (cDim);
+            g.drawText (juce::String ((int) db), 0, (int) y - 7, 34, 14, juce::Justification::centredRight);
+        }
+
+        auto draw = [&] (const std::vector<float>& d, juce::Colour fill, bool outline)
+        {
+            juce::Path path;
+            const int cols = juce::jmax (2, (int) (right - left));
+            const double binHz = sr / (double) fftSize;
+            bool started = false;
+            for (int px = 0; px < cols; ++px)
+            {
+                const double f0 = fLo * std::pow (fHi / fLo, (double) px / cols), f1 = fLo * std::pow (fHi / fLo, (double) (px + 1) / cols);
+                if (f0 > sr * 0.5) break;
+                float v;
+                const double p0 = f0 / binHz, p1 = f1 / binHz;
+                if (p1 - p0 < 1.0)       // fewer than one bin per pixel: interpolate
+                {
+                    const double pc = 0.5 * (p0 + p1);
+                    const int i0 = juce::jlimit (0, fftSize / 2 - 2, (int) pc);
+                    const float fr = (float) (pc - i0);
+                    v = d[(size_t) i0] + fr * (d[(size_t) i0 + 1] - d[(size_t) i0]);
+                }
+                else
+                {
+                    v = floorDb;
+                    for (int i = juce::jmax (1, (int) p0); i <= juce::jmin (fftSize / 2 - 1, (int) p1); ++i) v = juce::jmax (v, d[(size_t) i]);
+                }
+                const float x = left + (float) px, y = yOf (v);
+                if (! started) { path.startNewSubPath (x, bottom); path.lineTo (x, y); started = true; }
+                else path.lineTo (x, y);
+            }
+            if (! started) return;
+            juce::Path line (path);
+            path.lineTo (path.getCurrentPosition().x, bottom);
+            path.closeSubPath();
+            g.setColour (fill);
+            g.fillPath (path);
+            if (outline) { g.setColour (cAccent); g.strokePath (line, juce::PathStrokeType (1.4f)); }
+        };
+        draw (dbIn, cAccent.withAlpha (0.22f).interpolatedWith (juce::Colours::white, 0.12f), false);
+        draw (dbOut, cAccent.withAlpha (0.30f), true);
+    }
+
+private:
+    static constexpr int order = 13, fftSize = 1 << order;
+    static constexpr float floorDb = -90.0f, ceilDb = 0.0f;
+    static constexpr double fLo = 20.0, fHi = 20000.0;
+
+    void analyse (const std::array<std::atomic<float>, ChainProcessor::specRing>& ring, int end, std::vector<float>& smoothed)
+    {
+        std::vector<float> data ((size_t) fftSize * 2, 0.0f);
+        for (int i = 0; i < fftSize; ++i)
+            data[(size_t) i] = ring[(size_t) (((end - fftSize + i) % ChainProcessor::specRing + ChainProcessor::specRing) % ChainProcessor::specRing)].load (std::memory_order_relaxed);
+        window.multiplyWithWindowingTable (data.data(), (size_t) fftSize);
+        fft.performFrequencyOnlyForwardTransform (data.data());
+        const double binHz = juce::jmax (8000.0, proc.getSampleRate()) / (double) fftSize;
+        for (int i = 1; i < fftSize / 2; ++i)
+        {
+            const float amp = data[(size_t) i] * 4.0f / (float) fftSize;                      // a full-scale sine reads about 0 dB
+            float db = 20.0f * std::log10 (juce::jmax (amp, 1.0e-7f));
+            db += 3.0f * (float) std::log2 (juce::jmax (20.0, (double) i * binHz) / 1000.0);   // mild tilt so the highs stay visible
+            auto& s = smoothed[(size_t) i];
+            s += (db - s) * (db > s ? 0.5f : 0.12f);
+        }
+    }
+
+    void timerCallback() override
+    {
+        if (! isVisible()) return;
+        const int end = proc.specWrite.load (std::memory_order_acquire);
+        analyse (proc.specIn, end, dbIn);
+        analyse (proc.specOut, end, dbOut);
+        repaint();
+    }
+
+    ChainProcessor& proc;
+    juce::dsp::FFT fft;
+    juce::dsp::WindowingFunction<float> window;
+    std::vector<float> dbIn, dbOut;
+};
+
+// Two text tabs without outline (grey, white when active) for switching between Scope and Spectrum.
+class ViewTabs : public juce::Component
+{
+public:
+    explicit ViewTabs (juce::RangedAudioParameter& p)
+        : att (p, [this] (float v) { index = juce::roundToInt (v); repaint(); })
+    {
+        att.sendInitialUpdate();
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+    void mouseDown (const juce::MouseEvent& e) override { att.setValueAsCompleteGesture (e.x < getWidth() * 3 / 5 ? 0.0f : 1.0f); }
+    void paint (juce::Graphics& g) override
+    {
+        static const char* labels[2] = { "Spectrum", "Scope" };
+        g.setFont (font (13.0f, true));
+        const int w0 = getWidth() * 3 / 5;
+        for (int i = 0; i < 2; ++i)
+        {
+            g.setColour (i == index ? juce::Colours::white : cDim.withAlpha (0.75f));
+            g.drawText (labels[i], i == 0 ? juce::Rectangle<int> (0, 0, w0, getHeight()) : juce::Rectangle<int> (w0, 0, getWidth() - w0, getHeight()),
+                        juce::Justification::centred);
+        }
+    }
+private:
+    int index = 0;
+    juce::ParameterAttachment att;
 };
 
 // Stereo peak meter with a hold line, a dB scale and a peak read-out (click to reset the read-out).
@@ -485,6 +643,69 @@ private:
     juce::ParameterAttachment att;
 };
 
+// Harmonic character as three small marks without outline, Roman numerals: I = odd, I+II = both, II = even. Grey, white when active.
+class CharMarks : public juce::Component
+{
+public:
+    explicit CharMarks (juce::RangedAudioParameter& p)
+        : att (p, [this] (float v) { index = juce::roundToInt (v); repaint(); })
+    {
+        att.sendInitialUpdate();
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    // parameter order is Even, Both, Odd; shown left to right as 1 (odd), 1+2 (both), 2 (even)
+    static constexpr int paramOf[3] = { 2, 1, 0 };
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const int slot = juce::jlimit (0, 2, (int) ((float) e.x / (float) juce::jmax (1, getWidth()) * 3.0f));
+        att.setValueAsCompleteGesture ((float) paramOf[slot]);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        static const char* labels[3] = { "I", "I+II", "II" };
+        const float w = (float) getWidth() / 3.0f;
+        g.setFont (font (14.0f, true));
+        for (int s = 0; s < 3; ++s)
+        {
+            g.setColour (paramOf[s] == index ? juce::Colours::white : cDim.withAlpha (0.75f));
+            g.drawText (labels[s], juce::Rectangle<float> (w * (float) s, 0.0f, w, (float) getHeight()).toNearestInt(), juce::Justification::centred);
+        }
+    }
+
+private:
+    int index = 1;
+    juce::ParameterAttachment att;
+};
+
+// Small "A" button for the harmonics auto gain, in the style of the X1 / X2 / X4 selector: outlined, yellow when on.
+class AutoMark : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit AutoMark (juce::RangedAudioParameter& p)
+        : att (p, [this] (float v) { on = v > 0.5f; repaint(); })
+    {
+        att.sendInitialUpdate();
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setTooltip ("Auto gain: keeps the loudness the same when harmonics are added");
+    }
+    void mouseDown (const juce::MouseEvent&) override { att.setValueAsCompleteGesture (on ? 0.0f : 1.0f); }
+    void paint (juce::Graphics& g) override
+    {
+        const auto box = getLocalBounds().toFloat().reduced (0.5f);        // same look as the X1 / X2 / X4 segments
+        if (on) { g.setColour (cOrange); g.fillRoundedRectangle (box, 4.0f); }
+        else    { g.setColour (cLineBtn); g.drawRoundedRectangle (box, 4.0f, 1.0f); }
+        g.setColour (on ? juce::Colours::black : cText);
+        g.setFont (font (13.0f, true));
+        g.drawText ("A", getLocalBounds(), juce::Justification::centred);
+    }
+private:
+    bool on = true;
+    juce::ParameterAttachment att;
+};
+
 // Invisible hit area over the logo: a click opens the Loop Cult site.
 class LogoLink : public juce::Component
 {
@@ -507,15 +728,25 @@ ChainEditor::ChainEditor (ChainProcessor& p)
 
     scope = std::make_unique<ScopeView> (proc);
     addAndMakeVisible (*scope);
+    spectrum = std::make_unique<SpectrumView> (proc);
+    addAndMakeVisible (*spectrum);
+    viewTabs = std::make_unique<ViewTabs> (*proc.apvts.getParameter ("view"));
+    viewAtt = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("view"), [this] (float v)
+    {
+        spectrum->setVisible (v < 0.5f);
+        scope->setVisible (v >= 0.5f);
+    });
+    viewAtt->sendInitialUpdate();
     logoLink = std::make_unique<LogoLink>();
     addAndMakeVisible (*logoLink);
+    addAndMakeVisible (*viewTabs);
     meters = std::make_unique<MeterView> (proc);
     addAndMakeVisible (*meters);
 
-    static const char* ids[numMacros] = { "gainIn", "mMs", "mNoise", "mNotch", "mOtt", "mPunch", "mMore", "mReverb" };
+    static const char* ids[numMacros] = { "mHarm", "mDrive", "mMs", "mNoise", "mNotch", "mOtt", "mPunch", "mMore" };
     static const juce::Colour colours[numMacros] = {
-        juce::Colour (0xff5ee0c1), juce::Colour (0xff5b84e8), juce::Colour (0xffe0475a), juce::Colour (0xffe8903a),
-        juce::Colour (0xffe3c447), juce::Colour (0xffd45fbf), juce::Colour (0xff5fd17a), juce::Colour (0xff8a7be8) };
+        juce::Colour (0xff5ee0c1), juce::Colour (0xff8a7be8), juce::Colour (0xff5b84e8), juce::Colour (0xffe0475a),
+        juce::Colour (0xffe8903a), juce::Colour (0xffe3c447), juce::Colour (0xffd45fbf), juce::Colour (0xff5fd17a) };
     for (int i = 0; i < numMacros; ++i)
     {
         auto& s = macro[i];
@@ -545,8 +776,19 @@ ChainEditor::ChainEditor (ChainProcessor& p)
     addAndMakeVisible (mixKnob);
     mixAtt = std::make_unique<SliderAtt> (proc.apvts, "mix", mixKnob);
 
-    bypass.setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    addAndMakeVisible (bypass);
+    bypass.setButtonText ("Bypass");
+    deltaBtn.setButtonText ("Delta");
+    deltaBtn.setTooltip ("Delta: listen to only what the harmonics add");
+    autoMark = std::make_unique<AutoMark> (*proc.apvts.getParameter ("harmAuto"));
+    addAndMakeVisible (*autoMark);
+    for (auto* b : { &bypass, &deltaBtn })
+    {
+        b->setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        addAndMakeVisible (*b);
+    }
+    charSel = std::make_unique<CharMarks> (*proc.apvts.getParameter ("harmChar"));
+    addAndMakeVisible (*charSel);
+    deltaAtt = std::make_unique<ButtonAtt> (proc.apvts, "harmDelta", deltaBtn);
     boostSel = std::make_unique<SegmentedChoice> (*proc.apvts.getParameter ("boost"), juce::StringArray { "X1", "X2", "X4" });
     addAndMakeVisible (*boostSel);
     bypassAtt = std::make_unique<ButtonAtt> (proc.apvts, "bypass", bypass);
@@ -587,6 +829,8 @@ void ChainEditor::resized()
     const int leftW = rightPanel.getX() - margin - gap;
     const int scopeH = 248;
     scope->setBounds (margin, headerH + margin, leftW, scopeH);
+    spectrum->setBounds (margin, headerH + margin, leftW, scopeH);
+    viewTabs->setBounds (margin + leftW - 6 - 150, headerH + margin + 3, 150, 20);
 
     const int tilesTop = headerH + margin + scopeH + gap;
     const int tileW = (leftW - 3 * gap) / 4, tileH = (H - margin - tilesTop - gap) / 2;
@@ -596,6 +840,8 @@ void ChainEditor::resized()
         const int knob = juce::jmin (tileW - 24, tileH - 74);
         macro[i].setBounds (tile[i].getCentreX() - knob / 2, tile[i].getY() + 36, knob, knob);
     }
+    charSel->setBounds (tile[0].getRight() - 12 - 78, tile[0].getY() + 8, 78, 24);   // top right of the Harmonics tile
+    autoMark->setBounds (tile[0].getX() + 12, tile[0].getBottom() - 37, 28, 26);      // bottom left
 
     meters->setBounds (rightPanel.getX(), rightPanel.getY(), 100, rightPanel.getHeight());
     const auto bar = meters->barArea (0);
@@ -604,6 +850,7 @@ void ChainEditor::resized()
     const int mixTop = rightPanel.getY() + MeterView::barTop + MeterView::barH + 36;
     mixKnob.setBounds (rightPanel.getCentreX() - 24, mixTop, 48, 48);
     bypass.setBounds (W - 16 - 78, 8, 78, 22);                       // in the header, right end
+    deltaBtn.setBounds (bypass.getX() - 8 - 62, 8, 62, 22);
     boostSel->setBounds (rightPanel.getX() + 14, rightPanel.getBottom() - 36, rightPanel.getWidth() - 28, 26);
     mixLabelRect = { rightPanel.getX(), mixKnob.getBottom() + 3, rightPanel.getWidth(), 18 };
 
@@ -612,7 +859,7 @@ void ChainEditor::resized()
         proc.editorWidth = getWidth();
     const auto scaleT = juce::AffineTransform::scale ((float) getWidth() / (float) W);
     logoLink->setBounds (8, 3, 38, 32);
-    std::vector<juce::Component*> kids { scope.get(), meters.get(), logoLink.get(), &outFader, &mixKnob, &bypass, boostSel.get() };
+    std::vector<juce::Component*> kids { scope.get(), spectrum.get(), viewTabs.get(), meters.get(), logoLink.get(), &outFader, &mixKnob, &bypass, &deltaBtn, charSel.get(), autoMark.get(), boostSel.get() };
     for (auto& m : macro) kids.push_back (&m);
     for (auto* c : kids) c->setTransform (scaleT);
 }
@@ -636,11 +883,9 @@ void ChainEditor::paint (juce::Graphics& g)
     g.setColour (cText);
     g.setFont (font (19.0f, true));
     g.drawText ("Arkitekt", 48, 0, 200, headerH, juce::Justification::centredLeft);
-    g.setFont (font (11.0f));
-    g.drawText ("MULTI-EFFECT BASS PROCESSOR", W - 16 - 78 - 14 - 264, 0, 264, headerH, juce::Justification::centredRight);
 
     // macro tiles: name on top, knob in the middle, value underneath
-    static const char* names[numMacros] = { "Input", "Focus", "Grit", "Scoop", "OTT", "Heft", "Fizz", "Room" };
+    static const char* names[numMacros] = { "Harmonics", "Drive", "Focus", "Grit", "Scoop", "OTT", "Heft", "Fizz" };
     for (int i = 0; i < numMacros; ++i)
     {
         g.setColour (cTile);
@@ -650,7 +895,10 @@ void ChainEditor::paint (juce::Graphics& g)
 
         g.setColour (cText);
         g.setFont (font (15.0f));
-        g.drawText (names[i], tile[i].withHeight (30).translated (0, 4), juce::Justification::centred);
+        if (i == 0)   // the Harmonics tile keeps its name on the left, the character marks sit on the right
+            g.drawText (names[i], tile[i].withHeight (30).translated (12, 4), juce::Justification::centredLeft);
+        else
+            g.drawText (names[i], tile[i].withHeight (30).translated (0, 4), juce::Justification::centred);
 
         const juce::String text = macro[i].getTextFromValue (macro[i].getValue());
         g.setColour (text == "OFF" ? cDim : cText);

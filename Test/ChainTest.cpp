@@ -115,7 +115,7 @@ static int fuzz (unsigned seed)
 static int bypassTest()
 {
     ChainProcessor p;
-    for (auto* id : { "mMs", "mOtt", "mPunch", "mNoise", "mReverb" }) setParam (p, id, 127);
+    for (auto* id : { "mMs", "mOtt", "mPunch", "mNoise", "mHarm" }) setParam (p, id, 127);
     setParam (p, "bypass", 1);
     const double sr = 48000.0;
     const int bs = 256, blocks = 40;
@@ -186,10 +186,10 @@ static int mixOutputTest()
     for (int variant = 0; variant < 2; ++variant)
     {
         ChainProcessor p;
-        for (auto* id : { "mMs", "mOtt", "mPunch", "mNoise", "mReverb", "mMore", "mNotch" }) setParam (p, id, 127);
+        for (auto* id : { "mMs", "mOtt", "mPunch", "mNoise", "mHarm", "mMore", "mNotch" }) setParam (p, id, 127);
         if (variant == 0) setParam (p, "mix", 0.0f);
         else              { setParam (p, "mMs", 0); setParam (p, "mOtt", 0); setParam (p, "mPunch", 0); setParam (p, "mNoise", 0);
-                            setParam (p, "mReverb", 0); setParam (p, "mMore", 0); setParam (p, "mNotch", 0); setParam (p, "outGain", -6.0f); }
+                            setParam (p, "mHarm", 0); setParam (p, "mMore", 0); setParam (p, "mNotch", 0); setParam (p, "outGain", -6.0f); }
         const double sr = 48000.0;
         const int bs = 256, blocks = 40;
         p.prepareToPlay (sr, bs);
@@ -227,7 +227,8 @@ static int snapshot (const juce::File& file, int width = 0)
     const int bs = 512;
     p.prepareToPlay (sr, bs);
     for (auto* id : { "mMs", "mOtt", "mPunch" }) setParam (p, id, 127);
-    setParam (p, "mNoise", 60); setParam (p, "mReverb", 40); setParam (p, "gainIn", -3.0f);
+    setParam (p, "mNoise", 60); setParam (p, "mHarm", 60);
+    if (auto* v = std::getenv ("VIEW")) setParam (p, "view", (float) std::atoi (v));
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
     ed->setVisible (true);
@@ -308,8 +309,9 @@ static int clickTest (bool verbose)
         { "OTT 0 -> 100",    "mOtt",   0, 100, {} },
         { "Focus 0 -> 100",  "mMs",    0, 100, {} },
         { "Scoop 0 -> 100",  "mNotch", 0, 100, {} },
-        { "Room 0 -> 100",   "mReverb",0, 100, {} },
-        { "X1 -> X4 (macros on)", "boost", 0, 2, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 }, { "mReverb", 60 } } },
+        { "Harmonics 0 -> 100", "mHarm", 0, 100, {} },
+        { "Harmonics 100 -> 0", "mHarm", 100, 0, {} },
+        { "X1 -> X4 (macros on)", "boost", 0, 2, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 }, { "mHarm", 60 } } },
         { "Mix 1 -> 0.5 (macros on)", "mix", 1.0f, 0.5f, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 } } },
         { "Mix 0.5 -> 0.45 (macros on)", "mix", 0.5f, 0.45f, { { "mOtt", 100 }, { "mPunch", 100 }, { "mNoise", 100 }, { "mMs", 100 } } },
     };
@@ -409,6 +411,79 @@ static void heftSweep (const char* macroId = "mPunch")
     }
 }
 
+// Harmonics: even/odd character, drive, delta and auto gain, measured with a 100 Hz bass sine.
+static double tone (const std::vector<float>& x, double f, double sr)
+{
+    double re = 0.0, im = 0.0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const double a = 2.0 * juce::MathConstants<double>::pi * f * (double) i / sr;
+        re += x[i] * std::cos (a); im += x[i] * std::sin (a);
+    }
+    return 2.0 * std::sqrt (re * re + im * im) / (double) x.size();
+}
+
+static std::vector<float> harmRun (const std::vector<std::pair<const char*, float>>& params, float amp = 0.3f, double f0 = 100.0)
+{
+    ChainProcessor p;
+    for (auto& kv : params) setParam (p, kv.first, kv.second);
+    const double sr = 48000.0;
+    const int bs = 512, blocks = 120;
+    p.prepareToPlay (sr, bs);
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    long t = 0;
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < bs; ++i, ++t)
+        {
+            const float v = amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f0 * (double) t / sr);
+            buf.setSample (0, i, v); buf.setSample (1, i, v);
+        }
+        p.processBlock (buf, midi);
+        if (b >= blocks / 2) for (int i = 0; i < bs; ++i) out.push_back (buf.getSample (0, i));
+    }
+    return out;
+}
+
+static int harmonicsTest()
+{
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("%s  %s\n", ok ? "OK  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    const double sr = 48000.0;
+    auto db = [] (double v) { return 20.0 * std::log10 (juce::jmax (1.0e-9, v)); };
+
+    auto even = harmRun ({ { "mHarm", 127 }, { "mDrive", 64 }, { "harmDelta", 1 }, { "harmChar", 0 } });
+    auto odd  = harmRun ({ { "mHarm", 127 }, { "mDrive", 64 }, { "harmDelta", 1 }, { "harmChar", 2 } });
+    const double e2 = tone (even, 200, sr), e3 = tone (even, 300, sr), o2 = tone (odd, 200, sr), o3 = tone (odd, 300, sr);
+    std::printf ("      even: 200 Hz %.1f dB, 300 Hz %.1f dB; odd: 200 Hz %.1f dB, 300 Hz %.1f dB\n", db (e2), db (e3), db (o2), db (o3));
+    check (e2 > 4.0 * e3 && db (e2) > -40.0, "even character puts the energy on the even harmonics");
+    check (o3 > 4.0 * o2 && db (o3) > -40.0, "odd character puts the energy on the odd harmonics");
+    check (tone (even, 100, sr) < 0.1 * e2, "the fundamental stays out of the added signal");
+
+    auto none = harmRun ({ { "mHarm", 0 }, { "harmDelta", 1 } });
+    double peak = 0.0; for (float v : none) peak = juce::jmax (peak, (double) std::abs (v));
+    check (peak < 1.0e-4, "delta is silent with harmonics at 0");
+
+    auto lo = harmRun ({ { "mHarm", 127 }, { "mDrive", 20 }, { "harmDelta", 1 }, { "harmChar", 2 } });
+    auto hi = harmRun ({ { "mHarm", 127 }, { "mDrive", 110 }, { "harmDelta", 1 }, { "harmChar", 2 } });
+    std::printf ("      drive 20: 300 Hz %.1f dB, drive 110: %.1f dB\n", db (tone (lo, 300, sr)), db (tone (hi, 300, sr)));
+    check (tone (hi, 300, sr) > 1.5 * tone (lo, 300, sr), "more drive gives more harmonics");
+
+    auto weak = harmRun ({ { "mHarm", 30 }, { "mDrive", 64 }, { "harmDelta", 1 }, { "harmChar", 2 } });
+    auto strong = harmRun ({ { "mHarm", 127 }, { "mDrive", 64 }, { "harmDelta", 1 }, { "harmChar", 2 } });
+    check (tone (strong, 300, sr) > 2.0 * tone (weak, 300, sr), "the Harmonics knob scales the amount");
+
+    auto onA  = harmRun ({ { "mHarm", 127 }, { "mDrive", 127 }, { "harmAuto", 1 } });
+    auto offA = harmRun ({ { "mHarm", 127 }, { "mDrive", 127 }, { "harmAuto", 0 } });
+    auto dry  = harmRun ({});
+    auto rmsOf = [] (const std::vector<float>& x) { double s = 0; for (float v : x) s += (double) v * v; return std::sqrt (s / (double) x.size()); };
+    std::printf ("      rms dry %.3f, harmonics %.3f, with auto gain %.3f\n", rmsOf (dry), rmsOf (offA), rmsOf (onA));
+    check (rmsOf (onA) <= rmsOf (offA) + 1.0e-6 && rmsOf (onA) < 1.15 * rmsOf (dry), "auto gain holds the loudness");
+    return failures;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -427,8 +502,8 @@ int main (int argc, char** argv)
     const std::vector<Case> cases {
         { "defaults (all macros at 0)", {} },
         { "M/S EQ + OTT + Punch", { { "mMs", 127 }, { "mOtt", 127 }, { "mPunch", 127 } } },
-        { "all macros max",     { { "mNoise", 127 }, { "mNotch", 127 }, { "mMore", 127 }, { "mReverb", 127 } } },
-        { "gain in +12 dB",     { { "gainIn", 12 } } },
+        { "all macros max",     { { "mNoise", 127 }, { "mNotch", 127 }, { "mMore", 127 }, { "mHarm", 127 } } },
+        { "harmonics max, drive max, odd", { { "mHarm", 127 }, { "mDrive", 127 }, { "harmChar", 2 } } },
         { "bass mono off, width 200%", { { "bassMono", 0 }, { "width", 2 } } },
         { "mono sum",           { { "monoSum", 1 } } },
     };
@@ -445,6 +520,7 @@ int main (int argc, char** argv)
         if (! ok) ++failures;
     }
 
+    failures += harmonicsTest();
     failures += transparencyTest();
     failures += mixOutputTest();
     failures += outputBoostTest();

@@ -3,6 +3,7 @@
 
 class ArkLook;
 class ScopeView;
+class SpectrumView;
 class MeterView;
 class SegmentedChoice;
 
@@ -24,6 +25,9 @@ private:
     ChainProcessor& proc;
     std::unique_ptr<ArkLook> look;
     std::unique_ptr<ScopeView> scope;
+    std::unique_ptr<SpectrumView> spectrum;
+    std::unique_ptr<juce::Component> viewTabs;
+    std::unique_ptr<juce::ParameterAttachment> viewAtt;
     std::unique_ptr<MeterView> meters;
     std::unique_ptr<juce::Component> logoLink;
     std::unique_ptr<SegmentedChoice> boostSel;
@@ -35,8 +39,11 @@ private:
 
     juce::Slider outFader, mixKnob;
     std::unique_ptr<SliderAtt> outAtt, mixAtt;
-    juce::ToggleButton bypass;
-    std::unique_ptr<ButtonAtt> bypassAtt;
+    juce::ToggleButton bypass, deltaBtn;
+    std::unique_ptr<ButtonAtt> bypassAtt, deltaAtt;
+    std::unique_ptr<juce::Component> autoMark;
+    juce::TooltipWindow tooltip { this, 500 };
+    std::unique_ptr<juce::Component> charSel;
 
     juce::Image logo;
     juce::Rectangle<int> tile[numMacros];

@@ -22,7 +22,7 @@ public:
     const juce::String getName() const override { return "Arkitekt"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 2.0; }
+    double getTailLengthSeconds() const override { return 0.5; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -40,6 +40,10 @@ public:
     static constexpr double scopeColumnSeconds = 0.008;
     std::array<std::atomic<float>, scopeRing> scopeIn, scopeOut;   // peak per column, linear
     std::atomic<int> scopeWrite { 0 };
+    // feed for the spectrum view: mono samples before (in) and after (out) the chain
+    static constexpr int specRing = 16384;
+    std::array<std::atomic<float>, specRing> specIn, specOut;
+    std::atomic<int> specWrite { 0 };
     std::atomic<int> editorWidth { 688 };   // remembered between sessions; the editor keeps a fixed aspect ratio
     std::atomic<float> meterPeak[2];                               // max since last taken, linear
     float takeMeterPeak (int ch) { return meterPeak[ch].exchange (0.0f); }
@@ -53,7 +57,7 @@ private:
     void resetDsp();
 
     double sr = 44100.0;
-    float lastGainIn = 1.0f, lastOutGain = 1.0f;
+    float lastOutGain = 1.0f;
     int scopeCount = 0;
     float scopeAccIn = 0.0f, scopeAccOut = 0.0f;
 
@@ -68,12 +72,12 @@ private:
     chain::Biquad notch;
     // dynamics
     chain::MultibandDyn ott, punch;
-    // reverb
-    juce::Reverb reverb;
-    chain::Biquad revHp;
-    std::vector<float> preDelay[2];
-    int preWrite = 0;
-    juce::AudioBuffer<float> revBuf, noiseBuf, dryBuf, fadeBuf;
+    // harmonics: bass band in, waveshaper, high band out, added back to the signal
+    chain::Biquad harmIn1, harmIn2, harmHp1, harmHp2, harmAir;
+    juce::AudioBuffer<float> harmBuf;
+    float harmGain = 0.0f, harmAuto = 1.0f;
+    double harmEIn = 0.0, harmEOut = 0.0;
+    juce::AudioBuffer<float> noiseBuf, dryBuf, fadeBuf;
     juce::AudioBuffer<float> mixDry;
     chain::Biquad dryApOtt[2], dryApPun[2];   // keep the dry mix phase-aligned with the crossovers' allpass
     float fadeMs = 0.0f, fadeOtt = 0.0f, fadePunch = 0.0f, lastMix = 1.0f, boostK = 1.0f;
@@ -84,7 +88,6 @@ private:
     std::vector<float> dryRing[2];
     int dryPos = 0;
     float bypassMix = 0.0f;
-    bool reverbWasOn = false;
     // limiter
     chain::LookaheadLimiter limiter;
 
