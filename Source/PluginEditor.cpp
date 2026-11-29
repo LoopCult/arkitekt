@@ -378,7 +378,7 @@ private:
 class SpectrumView : public juce::Component, private juce::Timer
 {
 public:
-    explicit SpectrumView (ChainProcessor& p) : proc (p), fft (order), window ((size_t) fftSize, juce::dsp::WindowingFunction<float>::hann)
+    explicit SpectrumView (ChainProcessor& p) : proc (p), fft (order), window ((size_t) fftSize, juce::dsp::WindowingFunction<float>::hann, false)
     {
         for (auto* d : { &dbIn, &dbOut }) d->assign ((size_t) fftSize / 2, floorDb);
         startTimerHz (30);
@@ -452,6 +452,33 @@ public:
         };
         draw (dbIn, cAccent.withAlpha (0.22f).interpolatedWith (juce::Colours::white, 0.12f), false);
         draw (dbOut, cAccent.withAlpha (0.30f), true);
+
+        // Harmonics display: the strongest low note of the input is taken as the fundamental; its multiples are marked on the output.
+        // Even harmonics (2, 4, 6...) are orange, odd ones (3, 5, 7...) are teal, the fundamental is white.
+        if (f0 > 0.0 && ! dbOut.empty())
+        {
+            const double binHz = sr / (double) fftSize;
+            g.setFont (font (11.0f, true));
+            float lastLabel = -100.0f;
+            for (int n = 1; n <= 12; ++n)
+            {
+                const double f = f0 * n;
+                if (f > 19000.0 || f > sr * 0.45) break;
+                const float x = xOf (f);
+                const int bin = juce::jlimit (1, fftSize / 2 - 2, (int) std::lround (f / binHz));
+                const float lvl = juce::jmax (dbOut[(size_t) bin - 1], dbOut[(size_t) bin], dbOut[(size_t) bin + 1]);
+                const auto col = n == 1 ? cText : (n % 2 == 0 ? juce::Colour (0xffe8903a) : juce::Colour (0xff5ee0c1));
+                g.setColour (col.withAlpha (0.35f));
+                g.fillRect (x - 0.5f, top + 14.0f, 1.0f, juce::jmax (0.0f, yOf (lvl) - top - 14.0f));
+                g.setColour (col);
+                g.fillEllipse (x - 3.0f, yOf (lvl) - 3.0f, 6.0f, 6.0f);
+                if (x - lastLabel >= 15.0f)         // numbers that would overlap are left out
+                {
+                    g.drawText (juce::String (n), juce::Rectangle<float> (x - 10.0f, top - 1.0f, 20.0f, 14.0f).toNearestInt(), juce::Justification::centred);
+                    lastLabel = x;
+                }
+            }
+        }
     }
 
 private:
@@ -477,14 +504,40 @@ private:
         }
     }
 
+    // the fundamental: the strongest peak of the input between 28 and 300 Hz; it only changes when another peak is clearly stronger
+    void findFundamental()
+    {
+        const double binHz = juce::jmax (8000.0, proc.getSampleRate()) / (double) fftSize;
+        const int lo = juce::jmax (2, (int) std::ceil (28.0 / binHz)), hi = (int) std::floor (300.0 / binHz);
+        int best = -1;
+        for (int i = lo; i <= hi; ++i)
+            if (dbIn[(size_t) i] > dbIn[(size_t) i - 1] && dbIn[(size_t) i] >= dbIn[(size_t) i + 1] && (best < 0 || dbIn[(size_t) i] > dbIn[(size_t) best])) best = i;
+        const bool peak = best >= 0;
+        if (! peak) { if (++quiet > 20) f0 = 0.0; return; }
+        const float lvl = dbIn[(size_t) best];
+        if (! peak || lvl < -62.0f) { if (++quiet > 20) f0 = 0.0; return; }        // no clear note: no markers
+        quiet = 0;
+        const float a = dbIn[(size_t) best - 1], c = dbIn[(size_t) best + 1];
+        const double off = (a - c) / juce::jmax (0.01f, 2.0f * (a - 2.0f * lvl + c));         // parabolic interpolation of the peak
+        const double cand = ((double) best + juce::jlimit (-0.5, 0.5, off)) * binHz;
+        if (f0 <= 0.0) { f0 = cand; return; }
+        const int cur = juce::jlimit (lo, hi, (int) std::lround (f0 / binHz));
+        if (std::abs (cand - f0) < binHz * 1.5) f0 += (cand - f0) * 0.3;
+        else if (lvl > dbIn[(size_t) cur] + 6.0f) f0 = cand;
+    }
+
     void timerCallback() override
     {
         if (! isVisible()) return;
         const int end = proc.specWrite.load (std::memory_order_acquire);
         analyse (proc.specIn, end, dbIn);
         analyse (proc.specOut, end, dbOut);
+        findFundamental();
         repaint();
     }
+
+    double f0 = 0.0;
+    int quiet = 0;
 
     ChainProcessor& proc;
     juce::dsp::FFT fft;
@@ -778,10 +831,14 @@ ChainEditor::ChainEditor (ChainProcessor& p)
 
     bypass.setButtonText ("Bypass");
     deltaBtn.setButtonText ("Delta");
+    initBtn.setButtonText ("Init");
+    initBtn.setTooltip ("Init: every control back to its default");
+    initBtn.setClickingTogglesState (false);
+    initBtn.onClick = [this] { proc.resetAllToDefaults(); };
     deltaBtn.setTooltip ("Delta: listen to only what the harmonics add");
     autoMark = std::make_unique<AutoMark> (*proc.apvts.getParameter ("harmAuto"));
     addAndMakeVisible (*autoMark);
-    for (auto* b : { &bypass, &deltaBtn })
+    for (auto* b : { &bypass, &deltaBtn, &initBtn })
     {
         b->setMouseCursor (juce::MouseCursor::PointingHandCursor);
         addAndMakeVisible (*b);
@@ -851,6 +908,7 @@ void ChainEditor::resized()
     mixKnob.setBounds (rightPanel.getCentreX() - 24, mixTop, 48, 48);
     bypass.setBounds (W - 16 - 78, 8, 78, 22);                       // in the header, right end
     deltaBtn.setBounds (bypass.getX() - 8 - 62, 8, 62, 22);
+    initBtn.setBounds (deltaBtn.getX() - 8 - 54, 8, 54, 22);
     boostSel->setBounds (rightPanel.getX() + 14, rightPanel.getBottom() - 36, rightPanel.getWidth() - 28, 26);
     mixLabelRect = { rightPanel.getX(), mixKnob.getBottom() + 3, rightPanel.getWidth(), 18 };
 
@@ -859,7 +917,7 @@ void ChainEditor::resized()
         proc.editorWidth = getWidth();
     const auto scaleT = juce::AffineTransform::scale ((float) getWidth() / (float) W);
     logoLink->setBounds (8, 3, 38, 32);
-    std::vector<juce::Component*> kids { scope.get(), spectrum.get(), viewTabs.get(), meters.get(), logoLink.get(), &outFader, &mixKnob, &bypass, &deltaBtn, charSel.get(), autoMark.get(), boostSel.get() };
+    std::vector<juce::Component*> kids { scope.get(), spectrum.get(), viewTabs.get(), meters.get(), logoLink.get(), &outFader, &mixKnob, &bypass, &deltaBtn, &initBtn, charSel.get(), autoMark.get(), boostSel.get() };
     for (auto& m : macro) kids.push_back (&m);
     for (auto* c : kids) c->setTransform (scaleT);
 }

@@ -39,7 +39,7 @@ private:
 
     juce::Slider outFader, mixKnob;
     std::unique_ptr<SliderAtt> outAtt, mixAtt;
-    juce::ToggleButton bypass, deltaBtn;
+    juce::ToggleButton bypass, deltaBtn, initBtn;
     std::unique_ptr<ButtonAtt> bypassAtt, deltaAtt;
     std::unique_ptr<juce::Component> autoMark;
     juce::TooltipWindow tooltip { this, 500 };

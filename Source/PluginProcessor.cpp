@@ -154,6 +154,17 @@ ChainProcessor::ChainProcessor()
     meterPeak[1].store (0.0f);
 }
 
+void ChainProcessor::resetAllToDefaults()
+{
+    for (auto* prm : getParameters())
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (prm))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->getDefaultValue());
+            p->endChangeGesture();
+        }
+}
+
 bool ChainProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
     return l.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
