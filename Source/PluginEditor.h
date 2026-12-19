@@ -6,6 +6,7 @@ class ScopeView;
 class SpectrumView;
 class MeterView;
 class SegmentedChoice;
+class NumberEntry;
 
 class ChainEditor : public juce::AudioProcessorEditor
 {
@@ -39,7 +40,10 @@ private:
 
     juce::Slider outFader, mixKnob;
     std::unique_ptr<SliderAtt> outAtt, mixAtt;
-    juce::ToggleButton bypass, deltaBtn, initBtn;
+    juce::Slider gritWide;                       // Grit stereo width: 0 = mono noise, 100 = independent noise per side
+    std::unique_ptr<SliderAtt> gritAtt;
+    std::vector<std::unique_ptr<NumberEntry>> entries;   // double-click on a number types a value
+    juce::ToggleButton bypass, deltaBtn, initBtn, phoneBtn;
     std::unique_ptr<ButtonAtt> bypassAtt, deltaAtt;
     std::unique_ptr<juce::Component> autoMark;
     juce::TooltipWindow tooltip { this, 500 };
@@ -47,7 +51,7 @@ private:
 
     juce::Image logo;
     juce::Rectangle<int> tile[numMacros];
-    juce::Rectangle<int> rightPanel, mixLabelRect;
+    juce::Rectangle<int> rightPanel, mixLabelRect, gritCaptionRect;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChainEditor)
 };

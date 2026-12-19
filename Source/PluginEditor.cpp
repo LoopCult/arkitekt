@@ -215,6 +215,19 @@ public:
     void drawLinearSlider (juce::Graphics& g, int, int y, int, int h, float pos, float, float,
                            const juce::Slider::SliderStyle, juce::Slider& s) override
     {
+        if (s.isHorizontal())      // small width slider in a tile: thin track, coloured up to a round handle
+        {
+            const auto b = s.getLocalBounds().toFloat();
+            const float cy = b.getCentreY();
+            const juce::Rectangle<float> track (b.getX() + 6.0f, cy - 2.0f, b.getWidth() - 12.0f, 4.0f);
+            g.setColour (juce::Colour (0xff0e0e0f));
+            g.fillRoundedRectangle (track, 2.0f);
+            g.setColour (s.findColour (juce::Slider::rotarySliderFillColourId));
+            g.fillRoundedRectangle (track.withRight (juce::jlimit (track.getX(), track.getRight(), pos)), 2.0f);
+            g.setColour (juce::Colour (0xffe6e6e8));
+            g.fillEllipse (pos - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+            return;
+        }
         const auto lb = s.getLocalBounds().toFloat();
         const float cx = lb.getCentreX();
         const juce::Rectangle<float> track (cx - 3.0f, lb.getY(), 6.0f, lb.getHeight());
@@ -452,6 +465,29 @@ public:
         };
         draw (dbIn, cAccent.withAlpha (0.22f).interpolatedWith (juce::Colours::white, 0.12f), false);
         draw (dbOut, cAccent.withAlpha (0.30f), true);
+
+        // Phone check: the part of the spectrum a small phone speaker does not play is dimmed and hatched
+        if (proc.phoneCheck.load (std::memory_order_relaxed))
+        {
+            const float xc = xOf (ChainProcessor::phoneCutoffHz);
+            const juce::Rectangle<float> zone (left, top, xc - left, bottom - top);
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            g.fillRect (zone);
+            {
+                juce::Graphics::ScopedSaveState keep (g);
+                g.reduceClipRegion (zone.toNearestInt());
+                g.setColour (cDim.withAlpha (0.2f));
+                for (float x = zone.getX() - zone.getHeight(); x < zone.getRight(); x += 9.0f)
+                    g.drawLine (x, bottom, x + zone.getHeight(), top, 1.0f);
+            }
+            g.setColour (cAccent.withAlpha (0.8f));
+            g.fillRect (xc - 0.5f, top, 1.0f, bottom - top);
+            g.setFont (font (11.0f, true));
+            g.setColour (cText.withAlpha (0.85f));
+            g.drawText ("a phone can't play this", juce::Rectangle<float> (left, top + 30.0f, xc - left, 14.0f).toNearestInt(), juce::Justification::centred);
+            g.setColour (cAccent);
+            g.drawText ("a phone plays this", juce::Rectangle<float> (xc + 8.0f, top + 30.0f, 130.0f, 14.0f).toNearestInt(), juce::Justification::centredLeft);
+        }
 
         // Harmonics display: the strongest low note of the input is taken as the fundamental; its multiples are marked on the output.
         // Even harmonics (2, 4, 6...) are orange, odd ones (3, 5, 7...) are teal, the fundamental is white.
@@ -759,6 +795,76 @@ private:
     juce::ParameterAttachment att;
 };
 
+// Invisible hit area over a number that sits apart from its knob: double-click opens a small field to type the value.
+// Return applies it (clamped to the control's range), Esc or leaving the field cancels. The knob itself resets on double-click.
+class NumberEntry : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    // toText: what the field shows when it opens; fromText: text to the slider's own value (false = not understood)
+    NumberEntry (juce::Slider& s, std::function<juce::String()> toText, std::function<bool (const juce::String&, double&)> fromText)
+        : slider (s), current (std::move (toText)), parse (std::move (fromText))
+    {
+        setTooltip ("Double-click to type a value");
+        edit.setJustification (juce::Justification::centred);
+        edit.setFont (font (14.0f, true));
+        edit.setColour (juce::TextEditor::backgroundColourId, cBg);
+        edit.setColour (juce::TextEditor::textColourId, cAccent);
+        edit.setColour (juce::TextEditor::outlineColourId, cAccent);
+        edit.setColour (juce::TextEditor::focusedOutlineColourId, cAccent);
+        edit.setColour (juce::CaretComponent::caretColourId, cAccent);
+        edit.setColour (juce::TextEditor::highlightColourId, cAccent.withAlpha (0.3f));
+        edit.setIndents (2, 3);
+        edit.setInputRestrictions (10, "0123456789.,-+% dBdbofOF");
+        edit.onReturnKey = [this] { commit(); };
+        edit.onEscapeKey = [this] { stop(); };
+        edit.onFocusLost = [this] { if (editing) stop(); };
+        edit.setVisible (false);
+        addChildComponent (edit);
+    }
+
+    void resized() override { edit.setBounds (getLocalBounds()); }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        editing = true;
+        edit.setText (current(), false);
+        edit.setVisible (true);
+        edit.grabKeyboardFocus();
+        edit.selectAll();
+    }
+
+private:
+    void commit()
+    {
+        double v = 0.0;
+        if (parse (edit.getText().trim(), v))
+            slider.setValue (juce::jlimit (slider.getMinimum(), slider.getMaximum(), v), juce::sendNotificationSync);
+        stop();
+    }
+    void stop()
+    {
+        editing = false;
+        edit.setVisible (false);
+        getParentComponent()->repaint();
+    }
+
+    juce::Slider& slider;
+    std::function<juce::String()> current;
+    std::function<bool (const juce::String&, double&)> parse;
+    bool editing = false;
+    juce::TextEditor edit;
+};
+
+// "40", "40 %", "40%" or "off" -> a percentage
+static bool parsePercent (const juce::String& text, double& pct)
+{
+    auto t = text.toLowerCase().replace ("%", "").replace (",", ".").trim();
+    if (t == "off") { pct = 0.0; return true; }
+    if (t.isEmpty() || ! t.containsOnly ("0123456789.-+")) return false;
+    pct = t.getDoubleValue();
+    return true;
+}
+
 // Invisible hit area over the logo: a click opens the Loop Cult site.
 class LogoLink : public juce::Component
 {
@@ -811,7 +917,20 @@ ChainEditor::ChainEditor (ChainProcessor& p)
         s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
         addAndMakeVisible (s);
         macroAtt[i] = std::make_unique<SliderAtt> (proc.apvts, ids[i], s);
+        s.setDoubleClickReturnValue (true, 0.0);          // double-click on the knob resets it; the number below takes a typed value
     }
+
+    // Grit width: small slider in the Grit tile, 0 = mono noise, 100 % = a different noise on each side
+    gritWide.setSliderStyle (juce::Slider::LinearHorizontal);
+    gritWide.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    gritWide.setColour (juce::Slider::rotarySliderFillColourId, colours[3]);
+    gritWide.setTooltip ("Grit width: 0 is the same noise on both sides (mono), 100 a different noise on each side. Double-click resets");
+    gritWide.addMouseListener (this, false);
+    gritWide.onValueChange = [this] { repaint(); };
+    addAndMakeVisible (gritWide);
+    gritAtt = std::make_unique<SliderAtt> (proc.apvts, "nAStereo", gritWide);
+    gritWide.setDoubleClickReturnValue (true, 0.0);
+    gritWide.setMouseCursor (juce::MouseCursor::PointingHandCursor);
 
     outFader.setSliderStyle (juce::Slider::LinearVertical);
     outFader.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -828,17 +947,46 @@ ChainEditor::ChainEditor (ChainProcessor& p)
     mixKnob.onDragEnd = [this] { repaint(); };
     addAndMakeVisible (mixKnob);
     mixAtt = std::make_unique<SliderAtt> (proc.apvts, "mix", mixKnob);
+    mixKnob.setDoubleClickReturnValue (true, 1.0);
+    outFader.setDoubleClickReturnValue (true, 0.0);
+
+    // typed values: percent for the macros, Mix and Grit width, dB for Output
+    auto percentEntry = [this] (juce::Slider& sl, double scale)
+    {
+        entries.push_back (std::make_unique<NumberEntry> (sl,
+            [&sl, scale] { return juce::String (juce::roundToInt (sl.getValue() / scale * 100.0)); },
+            [scale] (const juce::String& t, double& v) { double pct; if (! parsePercent (t, pct)) return false; v = pct / 100.0 * scale; return true; }));
+        addAndMakeVisible (*entries.back());
+    };
+    for (auto& m : macro) percentEntry (m, 127.0);
+    percentEntry (mixKnob, 1.0);
+    percentEntry (gritWide, 1.0);
+    entries.push_back (std::make_unique<NumberEntry> (outFader,
+        [this] { return juce::String (outFader.getValue(), 1); },
+        [] (const juce::String& t, double& v)
+        {
+            auto x = t.toLowerCase().replace ("db", "").replace (",", ".").trim();
+            if (x.isEmpty() || ! x.containsOnly ("0123456789.-+")) return false;
+            v = x.getDoubleValue();
+            return true;
+        }));
+    addAndMakeVisible (*entries.back());
 
     bypass.setButtonText ("Bypass");
     deltaBtn.setButtonText ("Delta");
     initBtn.setButtonText ("Init");
     initBtn.setTooltip ("Init: every control back to its default");
     initBtn.setClickingTogglesState (false);
+    phoneBtn.setButtonText ("Phone");
+    phoneBtn.setTooltip ("Phone check: listen through a small phone speaker (mono, little below about 150 Hz). Only what you hear changes, it is never saved and starts off");
+    phoneBtn.setClickingTogglesState (true);
+    phoneBtn.onClick = [this] { proc.phoneCheck = phoneBtn.getToggleState(); spectrum->repaint(); };
+    phoneBtn.setToggleState (proc.phoneCheck.load(), juce::dontSendNotification);
     initBtn.onClick = [this] { proc.resetAllToDefaults(); };
     deltaBtn.setTooltip ("Delta: listen to only what the harmonics add");
     autoMark = std::make_unique<AutoMark> (*proc.apvts.getParameter ("harmAuto"));
     addAndMakeVisible (*autoMark);
-    for (auto* b : { &bypass, &deltaBtn, &initBtn })
+    for (auto* b : { &bypass, &deltaBtn, &initBtn, &phoneBtn })
     {
         b->setMouseCursor (juce::MouseCursor::PointingHandCursor);
         addAndMakeVisible (*b);
@@ -867,12 +1015,12 @@ ChainEditor::~ChainEditor()
 
 void ChainEditor::mouseEnter (const juce::MouseEvent& e)
 {
-    if (e.eventComponent == &mixKnob) repaint();
+    if (e.eventComponent == &mixKnob || e.eventComponent == &gritWide) repaint();
 }
 
 void ChainEditor::mouseExit (const juce::MouseEvent& e)
 {
-    if (e.eventComponent == &mixKnob) repaint();
+    if (e.eventComponent == &mixKnob || e.eventComponent == &gritWide) repaint();
 }
 
 void ChainEditor::resized()
@@ -897,6 +1045,8 @@ void ChainEditor::resized()
         const int knob = juce::jmin (tileW - 24, tileH - 74);
         macro[i].setBounds (tile[i].getCentreX() - knob / 2, tile[i].getY() + 36, knob, knob);
     }
+    gritWide.setBounds (tile[3].getRight() - 12 - 62, tile[3].getY() + 7, 62, 14);   // top right of the Grit tile, caption under it
+    gritCaptionRect = { tile[3].getRight() - 12 - 62, tile[3].getY() + 21, 62, 12 };
     charSel->setBounds (tile[0].getRight() - 12 - 78, tile[0].getY() + 8, 78, 24);   // top right of the Harmonics tile
     autoMark->setBounds (tile[0].getX() + 12, tile[0].getBottom() - 37, 28, 26);      // bottom left
 
@@ -911,14 +1061,23 @@ void ChainEditor::resized()
     initBtn.setBounds (deltaBtn.getX() - 8 - 54, 8, 54, 22);
     boostSel->setBounds (rightPanel.getX() + 14, rightPanel.getBottom() - 36, rightPanel.getWidth() - 28, 26);
     mixLabelRect = { rightPanel.getX(), mixKnob.getBottom() + 3, rightPanel.getWidth(), 18 };
+    phoneBtn.setBounds (initBtn.getX() - 8 - 60, 8, 60, 22);
+
+    // hit areas of the typed values: the macro numbers, the output number, the Mix label, the Grit width caption
+    for (int i = 0; i < numMacros; ++i)
+        entries[(size_t) i]->setBounds (tile[i].getCentreX() - 40, tile[i].getBottom() - 38, 80, 30);
+    entries[(size_t) numMacros]->setBounds (mixLabelRect.getCentreX() - 34, mixLabelRect.getY(), 68, 18);
+    entries[(size_t) numMacros + 1]->setBounds (gritCaptionRect.expanded (4, 2));
+    entries[(size_t) numMacros + 2]->setBounds (rightPanel.getRight() - 52, rightPanel.getY() + bar.getBottom() + 4, 50, 16);
 
     // bounds above are in design pixels; scale every child to the real window size
     if (getWidth() > 0)
         proc.editorWidth = getWidth();
     const auto scaleT = juce::AffineTransform::scale ((float) getWidth() / (float) W);
     logoLink->setBounds (8, 3, 38, 32);
-    std::vector<juce::Component*> kids { scope.get(), spectrum.get(), viewTabs.get(), meters.get(), logoLink.get(), &outFader, &mixKnob, &bypass, &deltaBtn, &initBtn, charSel.get(), autoMark.get(), boostSel.get() };
+    std::vector<juce::Component*> kids { scope.get(), spectrum.get(), viewTabs.get(), meters.get(), logoLink.get(), &outFader, &mixKnob, &gritWide, &bypass, &deltaBtn, &initBtn, &phoneBtn, charSel.get(), autoMark.get(), boostSel.get() };
     for (auto& m : macro) kids.push_back (&m);
+    for (auto& en : entries) kids.push_back (en.get());
     for (auto* c : kids) c->setTransform (scaleT);
 }
 
@@ -942,6 +1101,13 @@ void ChainEditor::paint (juce::Graphics& g)
     g.setFont (font (19.0f, true));
     g.drawText ("Arkitekt", 48, 0, 200, headerH, juce::Justification::centredLeft);
 
+    // the version, quiet next to the name (it comes from project(... VERSION ...) in CMake)
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (font (19.0f, true), "Arkitekt", 0.0f, 0.0f);
+    g.setColour (cDim);
+    g.setFont (font (11.0f));
+    g.drawText ("v" ARKITEKT_VERSION, 48 + juce::roundToInt (ga.getBoundingBox (0, -1, true).getWidth()) + 8, 3, 80, 32, juce::Justification::centredLeft);
+
     // macro tiles: name on top, knob in the middle, value underneath
     static const char* names[numMacros] = { "Harmonics", "Drive", "Focus", "Grit", "Scoop", "OTT", "Heft", "Fizz" };
     for (int i = 0; i < numMacros; ++i)
@@ -963,6 +1129,12 @@ void ChainEditor::paint (juce::Graphics& g)
         g.setFont (font (17.0f));
         g.drawText (text, tile[i].withTrimmedTop (tile[i].getHeight() - 38).withHeight (30), juce::Justification::centred);
     }
+
+    // Grit width caption: the word, or the value while the slider is touched
+    g.setColour (gritWide.isMouseOverOrDragging() ? cText : cDim);
+    g.setFont (font (10.0f));
+    g.drawText (gritWide.isMouseOverOrDragging() ? juce::String (juce::roundToInt (gritWide.getValue() * 100.0)) + " %" : juce::String ("Width"),
+                gritCaptionRect, juce::Justification::centred);
 
     // right panel: meters, level fader, mix
     g.setColour (cPanel);

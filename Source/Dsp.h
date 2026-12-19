@@ -236,19 +236,22 @@ struct Erosion
         bp.reset();
     }
 
-    void setup (double freq, double width, double amountValue, bool wideMode)
+    // stereo: 0 = the same noise in both channels (mono), 1 = independent noise per channel (wide); in between they are partly correlated
+    void setup (double freq, double width, double amountValue, float stereo)
     {
         bp.bandpass (sr, freq, width);
         depth = (float) (amountValue / 200.0 * 24.0);
-        wide = wideMode;
+        corr = 1.0f - juce::jlimit (0.0f, 1.0f, stereo);
+        fresh = std::sqrt (juce::jmax (0.0f, 1.0f - corr * corr));
     }
 
     void process (float inL, float inR, float& outL, float& outR)
     {
         const float nL = rng.nextFloat() * 2.0f - 1.0f;
-        const float nR = wide ? rng.nextFloat() * 2.0f - 1.0f : nL;
+        // the right noise keeps the same strength, only its likeness to the left one changes
+        const float nR = fresh <= 0.0f ? nL : corr * nL + fresh * (rng.nextFloat() * 2.0f - 1.0f);
         const float mL = bp.process (0, nL) * 2.0f * depth;
-        const float mR = wide ? bp.process (1, nR) * 2.0f * depth : mL;
+        const float mR = bp.process (1, nR) * 2.0f * depth;
 
         buf[0][(size_t) write] = inL;
         buf[1][(size_t) write] = inR;
@@ -278,7 +281,7 @@ private:
     Biquad bp;
     juce::Random rng;
     float depth = 12.0f;
-    bool wide = false;
+    float corr = 1.0f, fresh = 0.0f;
 };
 
 // Brickwall limiter with lookahead: a sliding minimum of the required gain, release smoothing and a box

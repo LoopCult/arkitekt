@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build architectures" FORCE)
 
-project(Arkitekt VERSION 1.0.4)
+project(Arkitekt VERSION 1.0.5)
 
 set(CMAKE_CXX_STANDARD 17)
 
@@ -38,6 +38,7 @@ juce_add_plugin(Arkitekt
 target_sources(Arkitekt PRIVATE ${CHAIN_SOURCES})
 
 target_compile_definitions(Arkitekt PUBLIC
+    ARKITEKT_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
@@ -55,6 +56,7 @@ juce_add_console_app(ChainTest PRODUCT_NAME "ChainTest")
 set_target_properties(ChainTest PROPERTIES EXCLUDE_FROM_ALL TRUE)
 target_sources(ChainTest PRIVATE Test/ChainTest.cpp ${CHAIN_SOURCES})
 target_compile_definitions(ChainTest PUBLIC
+    ARKITEKT_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_STANDALONE_APPLICATION=1

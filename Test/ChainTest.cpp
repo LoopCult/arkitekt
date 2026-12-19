@@ -229,6 +229,8 @@ static int snapshot (const juce::File& file, int width = 0)
     for (auto* id : { "mMs", "mOtt", "mPunch" }) setParam (p, id, 127);
     setParam (p, "mNoise", 60); setParam (p, "mHarm", 60);
     if (auto* v = std::getenv ("VIEW")) setParam (p, "view", (float) std::atoi (v));
+    if (std::getenv ("PHONE")) p.phoneCheck = true;
+    if (auto* v = std::getenv ("GRITW")) setParam (p, "nAStereo", (float) std::atof (v));
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
     ed->setVisible (true);
@@ -256,6 +258,36 @@ static int snapshot (const juce::File& file, int width = 0)
         juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
     }
     juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+    // ENTRY="x,y,text": double-click at a point (in the 860 x 660 design pixels), type the text into the field that opens, press Return
+    if (auto* e = std::getenv ("ENTRY"))
+    {
+        const auto parts = juce::StringArray::fromTokens (e, ",", "");
+        const float scale = (float) ed->getWidth() / 860.0f;
+        const auto pt = juce::Point<int> (juce::roundToInt (parts[0].getFloatValue() * scale), juce::roundToInt (parts[1].getFloatValue() * scale));
+        auto* hit = ed->getComponentAt (pt);
+        std::printf ("double-click at %d,%d hits %s\n", pt.x, pt.y, hit != nullptr && hit != ed.get() ? "a control" : "nothing");
+        if (hit != nullptr && hit != ed.get())
+        {
+            const auto local = hit->getLocalPoint (ed.get(), pt);
+            hit->mouseDoubleClick (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), local.toFloat(), juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                     hit, hit, juce::Time::getCurrentTime(), local.toFloat(), juce::Time::getCurrentTime(), 2, false));
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            for (auto* c : hit->getChildren())
+                if (auto* te = dynamic_cast<juce::TextEditor*> (c))
+                {
+                    std::printf ("field open: %s, shows \"%s\"\n", te->isVisible() ? "yes" : "no", te->getText().toRawUTF8());
+                    if (parts.size() > 2 && te->isVisible())
+                    {
+                        te->setText (parts[2], false);
+                        if (te->onReturnKey) te->onReturnKey();
+                    }
+                }
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        }
+        for (const char* id : { "mHarm", "mNoise", "mFizz", "mMore", "mix", "outGain", "nAStereo" })
+            if (auto* v = p.apvts.getRawParameterValue (id)) std::printf ("  %s = %.3f\n", id, v->load());
+    }
 
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
     file.deleteFile();
@@ -484,6 +516,109 @@ static int harmonicsTest()
     return failures;
 }
 
+// Runs a stereo signal through the chain and returns both channels after the warm-up half.
+static void stereoRun (ChainProcessor& p, double f0, float ampL, float ampR, std::vector<float>& outL, std::vector<float>& outR, bool noiseIn = false)
+{
+    const double sr = 48000.0;
+    const int bs = 512, blocks = 160;
+    p.prepareToPlay (sr, bs);
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    juce::Random rng (7);
+    long t = 0;
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < bs; ++i, ++t)
+        {
+            const float w = noiseIn ? rng.nextFloat() * 2.0f - 1.0f : (float) std::sin (2.0 * juce::MathConstants<double>::pi * f0 * (double) t / sr);
+            buf.setSample (0, i, ampL * w);
+            buf.setSample (1, i, ampR * (noiseIn ? w : w));
+        }
+        p.processBlock (buf, midi);
+        if (b >= blocks / 2)
+            for (int i = 0; i < bs; ++i) { outL.push_back (buf.getSample (0, i)); outR.push_back (buf.getSample (1, i)); }
+    }
+}
+
+static double rmsOfVec (const std::vector<float>& x) { double s = 0; for (float v : x) s += (double) v * v; return std::sqrt (s / (double) std::max<size_t> (1, x.size())); }
+
+// Grit width: 0 keeps the noise identical on both sides (a mono signal stays mono), 100 % makes it different, the strength stays the same.
+static int gritTest()
+{
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("%s  %s\n", ok ? "OK  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    double side[3] {}, mid[3] {};
+    const float widths[3] = { 0.0f, 0.5f, 1.0f };
+    for (int k = 0; k < 3; ++k)
+    {
+        ChainProcessor p;
+        setParam (p, "mNoise", 127); setParam (p, "limCeil", 0.0f); setParam (p, "nAStereo", widths[k]);
+        std::vector<float> l, r, sd, md;
+        stereoRun (p, 0.0, 0.3f, 0.3f, l, r, true);
+        for (size_t i = 0; i < l.size(); ++i) { sd.push_back (0.5f * (l[i] - r[i])); md.push_back (0.5f * (l[i] + r[i])); }
+        side[k] = rmsOfVec (sd); mid[k] = rmsOfVec (md);
+        std::printf ("      width %.0f %%: side %.4f, mid %.4f\n", widths[k] * 100.0f, side[k], mid[k]);
+    }
+    check (side[0] < 1.0e-6, "width 0: a mono input stays exactly mono");
+    check (side[1] > 0.02 * mid[1] && side[1] < side[2], "width 50 %: some stereo, less than full");
+    check (side[2] > 0.05 * mid[2], "width 100 %: clearly different on each side");
+    check (std::abs (20.0 * std::log10 (rmsOfVec ([&] { ChainProcessor q; setParam (q, "mNoise", 127); setParam (q, "nAStereo", 1.0f); std::vector<float> a, b; stereoRun (q, 0.0, 0.3f, 0.3f, a, b, true); return a; }())
+                                           / rmsOfVec ([&] { ChainProcessor q; setParam (q, "mNoise", 127); setParam (q, "nAStereo", 0.0f); std::vector<float> a, b; stereoRun (q, 0.0, 0.3f, 0.3f, a, b, true); return a; }()))) < 2.5,
+           "the noise keeps about the same strength in every width");
+    return failures;
+}
+
+// Phone check: only the monitoring changes. Off it is transparent; on it drops the bass, sums to mono and stays finite.
+static int phoneTest()
+{
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("%s  %s\n", ok ? "OK  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    auto level = [] (double f, bool phone, float ampR, std::vector<float>* rightOut = nullptr)
+    {
+        ChainProcessor p;
+        p.phoneCheck = phone;
+        std::vector<float> l, r;
+        stereoRun (p, f, 0.3f, ampR, l, r);
+        if (rightOut) *rightOut = r;
+        return std::make_pair (rmsOfVec (l), l);
+    };
+    auto off60 = level (60.0, false, 0.3f).first, on60 = level (60.0, true, 0.3f).first;
+    auto off1k = level (1000.0, false, 0.3f).first, on1k = level (1000.0, true, 0.3f).first;
+    const double d60 = 20.0 * std::log10 (on60 / off60), d1k = 20.0 * std::log10 (on1k / off1k);
+    std::printf ("      60 Hz %.1f dB, 1 kHz %.1f dB, phone vs plain\n", d60, d1k);
+    check (d60 < -30.0, "phone check removes the sub (60 Hz down by more than 30 dB)");
+    check (d1k > -1.0 && d1k < 6.0, "the mids pass (1 kHz within -1..+6 dB)");
+
+    std::vector<float> r;
+    auto on = level (1000.0, true, 0.0f, &r);          // right channel silent at the input
+    double diff = 0.0; for (size_t i = 0; i < r.size(); ++i) diff = juce::jmax (diff, (double) std::abs (r[i] - on.second[i]));
+    check (diff < 1.0e-6, "phone check is mono (left equals right)");
+
+    ChainProcessor a, b;
+    std::vector<float> al, ar, bl, br;
+    stereoRun (a, 80.0, 0.3f, 0.2f, al, ar);
+    b.phoneCheck = false;
+    stereoRun (b, 80.0, 0.3f, 0.2f, bl, br);
+    double same = 0.0; for (size_t i = 0; i < al.size(); ++i) same = juce::jmax (same, (double) std::abs (al[i] - bl[i]));
+    check (same == 0.0, "with phone check off the signal is untouched");
+
+    ChainProcessor c;                                  // toggling in the middle: no click, no NaN
+    c.prepareToPlay (48000.0, 256);
+    juce::AudioBuffer<float> buf (2, 256);
+    juce::MidiBuffer midi;
+    bool finite = true; float worstStep = 0.0f, prev = 0.0f;
+    long t = 0;
+    for (int blk = 0; blk < 120; ++blk)
+    {
+        c.phoneCheck = (blk / 20) % 2 == 1;
+        for (int i = 0; i < 256; ++i, ++t) { const float v = 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * (double) t / 48000.0); buf.setSample (0, i, v); buf.setSample (1, i, v); }
+        c.processBlock (buf, midi);
+        for (int i = 0; i < 256; ++i) { const float v = buf.getSample (0, i); finite = finite && std::isfinite (v); if (blk > 5) worstStep = juce::jmax (worstStep, std::abs (v - prev)); prev = v; }
+    }
+    check (finite && worstStep < 0.2f, "switching Phone on and off while playing makes no click");
+    return failures;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -492,6 +627,24 @@ int main (int argc, char** argv)
     if (argc > 1 && juce::String (argv[1]) == "--click")
         return clickTest (true);
     if (argc > 1 && juce::String (argv[1]) == "--heft") { heftSweep(); heftSweep ("mOtt"); return 0; }
+    if (argc > 1 && juce::String (argv[1]) == "--gritcurve")      // how the stereo part grows with the Width slider, on a few test tones
+    {
+        for (double f : { 150.0, 800.0, 3000.0, 8000.0 })
+        {
+            std::printf ("tone %5.0f Hz, side/mid in dB:", f);
+            for (float w : { 0.1f, 0.25f, 0.5f, 0.75f, 1.0f })
+            {
+                ChainProcessor p;
+                setParam (p, "mNoise", 127); setParam (p, "nAStereo", w);
+                std::vector<float> l, r, sd, md;
+                stereoRun (p, f, 0.3f, 0.3f, l, r);
+                for (size_t i = 0; i < l.size(); ++i) { sd.push_back (0.5f * (l[i] - r[i])); md.push_back (0.5f * (l[i] + r[i])); }
+                std::printf ("  %3.0f%%: %6.1f", w * 100.0f, 20.0 * std::log10 (std::max (1.0e-9, rmsOfVec (sd) / rmsOfVec (md))));
+            }
+            std::printf ("\n");
+        }
+        return 0;
+    }
     if (argc > 1 && juce::String (argv[1]) == "--comb")
         return mixCombTest();
     const double sr = 48000.0;
@@ -521,6 +674,8 @@ int main (int argc, char** argv)
     }
 
     failures += harmonicsTest();
+    failures += gritTest();
+    failures += phoneTest();
     failures += transparencyTest();
     failures += mixOutputTest();
     failures += outputBoostTest();

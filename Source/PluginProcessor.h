@@ -46,6 +46,10 @@ public:
     std::array<std::atomic<float>, specRing> specIn, specOut;
     std::atomic<int> specWrite { 0 };
     std::atomic<int> editorWidth { 688 };   // remembered between sessions; the editor keeps a fixed aspect ratio
+    // Phone check: what you hear goes through a small phone speaker. Only the monitoring changes; it is not saved with the project
+    // and starts off every time, so it can never end up in a bounce by accident. The editor shades what the speaker cannot play.
+    static constexpr double phoneCutoffHz = 150.0;
+    std::atomic<bool> phoneCheck { false };
     std::atomic<float> meterPeak[2];                               // max since last taken, linear
     float takeMeterPeak (int ch) { return meterPeak[ch].exchange (0.0f); }
 
@@ -91,6 +95,9 @@ private:
     float bypassMix = 0.0f;
     // limiter
     chain::LookaheadLimiter limiter;
+    // phone speaker model: 4th-order low cut, a small bump in the mids, a soft top end, summed to mono
+    chain::Biquad phoneHp1, phoneHp2, phoneBell, phoneLp;
+    float phoneMix = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChainProcessor)
 };

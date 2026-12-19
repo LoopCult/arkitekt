@@ -92,7 +92,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ChainProcessor::createLayout
     F ("nAWidth", "Grit Width", 0.3f, 6.0f, 1.0f, fmtQ);
     F ("nAAmount", "Grit Amount", 0.0f, 200.0f, 100.0f, fmtInt, 1.0f, 1.0f);
     F ("nAHp", "Grit Low Cut", 500.0f, 8000.0f, 2780.0f, fmtHz, 0.5f);
-    B ("nAWide", "Grit Wide", false);
+    F ("nAStereo", "Grit Width", 0.0f, 1.0f, 0.0f, fmtPct);
     F ("nBFreq", "Fizz Freq", 500.0f, 16000.0f, 8960.0f, fmtHz, 0.4f);
     F ("nBWidth", "Fizz Width", 0.3f, 6.0f, 2.5f, fmtQ);
     F ("nBAmount", "Fizz Amount", 0.0f, 200.0f, 122.0f, fmtInt, 1.0f, 1.0f);
@@ -212,6 +212,7 @@ void ChainProcessor::resetDsp()
     ott.reset();
     punch.reset();
     limiter.prepare (sr, 3.0);
+    phoneHp1.reset(); phoneHp2.reset(); phoneBell.reset(); phoneLp.reset();
 }
 
 void ChainProcessor::loadBands (chain::MultibandDyn& dyn, const juce::String& prefix) const
@@ -403,7 +404,7 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         if (macro <= 0.0f)
             return;
         const juce::String p (pre);
-        er.setup (val (p + "Freq"), val (p + "Width"), val (p + "Amount"), val (p + "Wide") > 0.5f);
+        er.setup (val (p + "Freq"), val (p + "Width"), val (p + "Amount"), p == "nA" ? val ("nAStereo") : (val (p + "Wide") > 0.5f ? 1.0f : 0.0f));
         const double hpF = val (p + "Hp");
         hp[0].highpass (sr, hpF, chain::butterworthQ);
         hp[1].highpass (sr, hpF, chain::butterworthQ);
@@ -578,6 +579,32 @@ void ChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             scopeAccIn = scopeAccOut = 0.0f;
         }
     }
+    // Phone check goes after the feeds, so the meters, scope and spectrum still show the real signal. 10 ms crossfade, no click.
+    {
+        const float pTarget = phoneCheck.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+        if (pTarget > 0.0f || phoneMix > 0.0f)
+        {
+            phoneHp1.highpass (sr, phoneCutoffHz, 0.5412);        // two Butterworth sections = 24 dB per octave
+            phoneHp2.highpass (sr, phoneCutoffHz, 1.3066);
+            phoneBell.bell (sr, 2200.0, 0.8, 3.0);
+            phoneLp.lowpass (sr, juce::jmin (9000.0, sr * 0.45), chain::butterworthQ);
+            const float pStep = 1.0f / (0.01f * (float) sr);
+            for (int i = 0; i < n; ++i)
+            {
+                phoneMix += juce::jlimit (-pStep, pStep, pTarget - phoneMix);
+                const float mono = 0.5f * (L[i] + R[i]);           // one speaker
+                float y = phoneLp.process (0, phoneBell.process (0, phoneHp2.process (0, phoneHp1.process (0, mono))));
+                y = std::tanh (y * 1.2f) / 1.2f;                    // a small speaker runs out of room
+                L[i] += (y - L[i]) * phoneMix;
+                R[i] += (y - R[i]) * phoneMix;
+            }
+        }
+        else
+        {
+            phoneHp1.reset(); phoneHp2.reset(); phoneBell.reset(); phoneLp.reset();
+        }
+    }
+
     scopeWrite.store (writeIndex, std::memory_order_release);
     specWrite.store (sw, std::memory_order_release);
     for (int ch = 0; ch < 2; ++ch)
