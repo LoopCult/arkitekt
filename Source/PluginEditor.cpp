@@ -1047,7 +1047,7 @@ void ChainEditor::resized()
         macro[i].setBounds (tile[i].getCentreX() - knob / 2, tile[i].getY() + 36, knob, knob);
     }
     gritWide.setBounds (tile[3].getRight() - 12 - 26, tile[3].getBottom() - 37, 26, 26);   // bottom right of the Grit tile, like Auto on Harmonics
-    gritCaptionRect = { tile[3].getRight() - 12 - 40, tile[3].getBottom() - 49, 40, 12 };
+    gritCaptionRect = { gritWide.getBounds().getCentreX() - 20, tile[3].getBottom() - 49, 40, 12 };   // centred over the knob
     charSel->setBounds (tile[0].getRight() - 12 - 78, tile[0].getY() + 8, 78, 24);   // top right of the Harmonics tile
     autoMark->setBounds (tile[0].getX() + 12, tile[0].getBottom() - 37, 28, 26);      // bottom left
 
