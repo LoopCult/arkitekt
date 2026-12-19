@@ -192,7 +192,7 @@ public:
         }
 
         // pointer dot just inside the ring
-        const float dr = arcR - stroke * 1.9f, dotR = juce::jmax (2.5f, R * 0.04f);
+        const float dr = arcR - stroke * 1.9f, dotR = R < 16.0f ? 1.5f : juce::jmax (2.5f, R * 0.04f);   // smaller dot on the small corner knob
         g.setColour (juce::Colours::white);
         g.fillEllipse (c.x + std::sin (angle) * dr - dotR, c.y - std::cos (angle) * dr - dotR, dotR * 2.0f, dotR * 2.0f);
 
@@ -921,7 +921,8 @@ ChainEditor::ChainEditor (ChainProcessor& p)
     }
 
     // Grit width: small slider in the Grit tile, 0 = mono noise, 100 % = a different noise on each side
-    gritWide.setSliderStyle (juce::Slider::LinearHorizontal);
+    gritWide.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    gritWide.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
     gritWide.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     gritWide.setColour (juce::Slider::rotarySliderFillColourId, colours[3]);
     gritWide.setTooltip ("Grit width: 0 is the same noise on both sides (mono), 100 a different noise on each side. Double-click resets");
@@ -1045,8 +1046,8 @@ void ChainEditor::resized()
         const int knob = juce::jmin (tileW - 24, tileH - 74);
         macro[i].setBounds (tile[i].getCentreX() - knob / 2, tile[i].getY() + 36, knob, knob);
     }
-    gritWide.setBounds (tile[3].getRight() - 12 - 62, tile[3].getY() + 7, 62, 14);   // top right of the Grit tile, caption under it
-    gritCaptionRect = { tile[3].getRight() - 12 - 62, tile[3].getY() + 21, 62, 12 };
+    gritWide.setBounds (tile[3].getRight() - 12 - 26, tile[3].getBottom() - 37, 26, 26);   // bottom right of the Grit tile, like Auto on Harmonics
+    gritCaptionRect = { tile[3].getRight() - 12 - 40, tile[3].getBottom() - 49, 40, 12 };
     charSel->setBounds (tile[0].getRight() - 12 - 78, tile[0].getY() + 8, 78, 24);   // top right of the Harmonics tile
     autoMark->setBounds (tile[0].getX() + 12, tile[0].getBottom() - 37, 28, 26);      // bottom left
 
