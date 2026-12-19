@@ -225,9 +225,41 @@ static int snapshot (const juce::File& file, int width = 0)
     ChainProcessor p;
     const double sr = 48000.0;
     const int bs = 512;
+    p.setRateAndBufferSizeDetails (sr, bs);   // the editor reads the rate from the processor; without this it draws the spectrum as if it were 8 kHz
     p.prepareToPlay (sr, bs);
     for (auto* id : { "mMs", "mOtt", "mPunch" }) setParam (p, id, 127);
     setParam (p, "mNoise", 60); setParam (p, "mHarm", 60);
+    // SET="mHarm=60,mDrive=40": own macro values (all macros start from 0 when SET is given); LOOP=file.wav [LOOPSTART=seconds]: real audio instead of the synthetic one
+    if (auto* v = std::getenv ("SET"))
+    {
+        for (auto* id : { "mHarm", "mDrive", "mMs", "mNoise", "mNotch", "mOtt", "mPunch", "mMore" }) setParam (p, id, 0);
+        for (auto& kv : juce::StringArray::fromTokens (v, ",", ""))
+            setParam (p, kv.upToFirstOccurrenceOf ("=", false, false).trim().toRawUTF8(), kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
+    }
+    juce::AudioBuffer<float> loop;
+    if (auto* lf = std::getenv ("LOOP"))
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        if (std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (juce::File (lf))); r != nullptr)
+        {
+            const int start = (int) (r->sampleRate * (std::getenv ("LOOPSTART") ? std::atof (std::getenv ("LOOPSTART")) : 0.0));
+            const int n = (int) r->lengthInSamples - start;
+            juce::AudioBuffer<float> raw ((int) juce::jmax (2u, r->numChannels), n);
+            r->read (&raw, 0, n, start, true, true);
+            if (r->numChannels < 2) raw.copyFrom (1, 0, raw, 0, 0, n);
+            // resample to sr (linear) so the editor sees the right frequency axis
+            const int m = (int) ((double) n * sr / r->sampleRate);
+            loop.setSize (2, m);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < m; ++i)
+                {
+                    const double pos = (double) i * r->sampleRate / sr; const int i0 = (int) pos; const float fr = (float) (pos - i0);
+                    const float a = raw.getSample (ch, juce::jmin (i0, n - 1)), b = raw.getSample (ch, juce::jmin (i0 + 1, n - 1));
+                    loop.setSample (ch, i, a + (b - a) * fr);
+                }
+            std::printf ("loop: %d samples at %.0f Hz\n", n, r->sampleRate);
+        }
+    }
     if (auto* v = std::getenv ("VIEW")) setParam (p, "view", (float) std::atoi (v));
     if (std::getenv ("PHONE")) p.phoneCheck = true;
     if (auto* v = std::getenv ("GRITW")) setParam (p, "nAStereo", (float) std::atof (v));
@@ -247,6 +279,12 @@ static int snapshot (const juce::File& file, int width = 0)
         {
             for (int i = 0; i < bs; ++i, ++t)
             {
+                if (loop.getNumSamples() > 0)
+                {
+                    const int k = (int) (t % loop.getNumSamples());
+                    buf.setSample (0, i, loop.getSample (0, k)); buf.setSample (1, i, loop.getSample (1, k));
+                    continue;
+                }
                 const double sec = (double) t / sr;
                 const double env = std::exp (-std::fmod (sec, 0.75) * 3.0) * (0.35 + 0.55 * (0.5 + 0.5 * std::sin (sec * 1.7)));
                 phase += (48.0 + 12.0 * std::floor (std::fmod (sec / 0.75, 3.0))) / sr; phase -= std::floor (phase);

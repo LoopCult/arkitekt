@@ -1,25 +1,17 @@
 # Arkitekt
 
-A free bass-processing effect plugin by [Loop Cult](https://loopcult.com).
-One chain, eight macros: Gain In, Mid/Side EQ, Notch, noise layers, OTT-style multiband
-compression, Heft/Punch, Reverb and a Limiter, plus a global Mix, Output and an
-X1 / X2 / X4 intensity switch.
+A bass processing chain by [Loop Cult](https://loopcult.com), driven by eight macros: Harmonics, Drive, Focus, Grit, Scoop, OTT, Heft and Fizz. It also has Mix, Output, an X1 / X2 / X4 intensity switch, and a Phone button that shows what a small phone speaker cannot play.
 
-Formats: VST3, Audio Unit (macOS), Standalone. macOS 11+ (Apple Silicon and Intel), Windows 10/11 (x64).
+VST3 (macOS, Windows) and Audio Unit (macOS). macOS 11+ (Apple Silicon and Intel), Windows 10 and newer (x64). Installers and the price are at [loopcult.com/arkitekt](https://loopcult.com/arkitekt/).
 
-## Download
+* macOS: the installer is signed and notarized by Apple.
+* Windows: the installer is not code-signed. SmartScreen may show "Windows protected your PC"; choose **More info -> Run anyway**.
 
-Ready-made installers (macOS `.pkg`, Windows `.exe`) are on the
-[Releases](https://github.com/LoopCult/arkitekt/releases) page.
+The source is open under the AGPL-3.0. Building it yourself is free; the ready-made, signed installers are what the price pays for.
 
-* macOS: signed and notarized by Apple.
-* Windows: not code-signed. SmartScreen may show "Windows protected your PC";
-  choose **More info -> Run anyway**.
+## Build
 
-## Build from source
-
-Requires CMake 3.22+ and a C++17 compiler (Xcode on macOS, Visual Studio 2022 on Windows).
-JUCE 8.0.4 is downloaded automatically.
+Requires CMake 3.22+ and a C++17 compiler (Xcode on macOS, Visual Studio 2022 on Windows). JUCE 8.0.4 is downloaded automatically.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
