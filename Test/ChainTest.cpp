@@ -337,6 +337,82 @@ static int snapshot (const juce::File& file, int width = 0)
     return ok ? 0 : 1;
 }
 
+
+// VIDEO: renders a seamless looping animation as numbered PNG frames: knobs move, the spectrum runs on a real loop, Phone is pressed once.
+// Usage: ChainTest --video outDir [width]   (LOOP=file.wav needed, plays the first 6 bars at 170 BPM)
+static int videoFrames (const juce::File& dir, int width)
+{
+    ChainProcessor p;
+    const double sr = 48000.0; const int bs = 512;
+    p.setRateAndBufferSizeDetails (sr, bs);
+    p.prepareToPlay (sr, bs);
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (juce::File (std::getenv ("LOOP") ? std::getenv ("LOOP") : "")));
+    if (r == nullptr) { std::printf ("LOOP missing\n"); return 1; }
+    const int n = (int) r->lengthInSamples;
+    juce::AudioBuffer<float> raw ((int) juce::jmax (2u, r->numChannels), n);
+    r->read (&raw, 0, n, 0, true, true);
+    if (r->numChannels < 2) raw.copyFrom (1, 0, raw, 0, 0, n);
+    const int m = (int) ((double) n * sr / r->sampleRate);
+    juce::AudioBuffer<float> loop (2, m);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < m; ++i)
+        {
+            const double pos = (double) i * r->sampleRate / sr; const int i0 = (int) pos; const float fr = (float) (pos - i0);
+            const float a = raw.getSample (ch, juce::jmin (i0, n - 1)), b = raw.getSample (ch, juce::jmin (i0 + 1, n - 1));
+            loop.setSample (ch, i, a + (b - a) * fr);
+        }
+    const int cycle = (int) std::lround (6.0 * 4.0 * 60.0 / 170.0 * sr);   // 6 bars
+    const int frames = 204, fps = 24, spf = (int) (sr / fps);
+
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setVisible (true);
+    if (width > 0) ed->setSize (width, juce::roundToInt ((float) width * 660.0f / 860.0f));
+    juce::Button* phone = nullptr;
+    for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (c)) if (b->getButtonText() == "Phone") phone = b;
+
+    struct Mac { const char* id; float lo, hi; int k; float ph; };
+    const Mac macs[] = { { "mHarm", 25, 100, 1, 0.00f }, { "mDrive", 15, 85, 1, 0.20f }, { "mMs", 30, 110, 1, 0.45f }, { "mNoise", 15, 80, 2, 0.10f },
+                         { "mNotch", 0, 70, 1, 0.70f }, { "mOtt", 30, 100, 1, 0.30f }, { "mPunch", 20, 100, 2, 0.55f }, { "mMore", 10, 75, 1, 0.85f } };
+    juce::AudioBuffer<float> buf (2, spf);
+    juce::MidiBuffer midi;
+    long t = 0;
+    dir.createDirectory();
+    for (int pass = 0; pass < 2; ++pass)               // pass 0 only warms up the spectrum so the first frame already looks like the last
+        for (int f = 0; f < frames; ++f)
+        {
+            const double u = (double) f / frames;
+            for (auto& mc : macs)
+                setParam (p, mc.id, mc.lo + (mc.hi - mc.lo) * (0.5f + 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * (u * mc.k + mc.ph))));
+            setParam (p, "nAStereo", 0.2f + 0.8f * (0.5f + 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * (u + 0.35))));
+            const bool wantPhone = u >= 0.62 && u < 0.86;
+            if (phone != nullptr && phone->getToggleState() != wantPhone) phone->setToggleState (wantPhone, juce::sendNotificationSync);
+            for (int i = 0; i < spf; ++i, ++t)
+            {
+                const int k = (int) (t % cycle);
+                buf.setSample (0, i, loop.getSample (0, k)); buf.setSample (1, i, loop.getSample (1, k));
+            }
+            for (int off = 0; off < spf; off += 500)
+            {
+                juce::AudioBuffer<float> part (buf.getArrayOfWritePointers(), 2, off, juce::jmin (500, spf - off));
+                p.processBlock (part, midi);
+            }
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+            if (pass == 1)
+            {
+                auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+                auto file = dir.getChildFile (juce::String::formatted ("f%04d.png", f));
+                file.deleteFile();
+                juce::FileOutputStream out (file);
+                juce::PNGImageFormat fmt;
+                fmt.writeImageToStream (img, out);
+            }
+        }
+    std::printf ("frames written to %s\n", dir.getFullPathName().toRawUTF8());
+    ed.reset();
+    return 0;
+}
+
 // Output is after the limiter: +6 dB must lift the peaks to about twice the ceiling.
 static int outputBoostTest()
 {
@@ -662,6 +738,8 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI init;
     if (argc > 2 && juce::String (argv[1]) == "--snapshot")
         return snapshot (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0);
+    if (argc > 2 && juce::String (argv[1]) == "--video")
+        return videoFrames (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0);
     if (argc > 1 && juce::String (argv[1]) == "--click")
         return clickTest (true);
     if (argc > 1 && juce::String (argv[1]) == "--heft") { heftSweep(); heftSweep ("mOtt"); return 0; }
